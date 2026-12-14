@@ -21,7 +21,7 @@
 #   (A, B, C...), the terminations and the k-point grids, without submitting
 #   anything; --xyz writes the slab to look at (ase gui, VESTA).
 #
-# THE SEQUENCE OF CALCULATIONS (PLAN.md, section 2; planned, steps 3-4)
+# THE SEQUENCE OF CALCULATIONS (PLAN.md, section 2)
 #   0. oriented bulk   scf of the bulk in the slab's cell (u, v, w): the energy
 #                      per atom of the surface energy
 #   1. layer sweep     a relax per number of layers, at the vacuum in the middle

@@ -1,0 +1,265 @@
+"""The results file of a run: <run folder>/<prefix>_results.txt.
+
+Written once, when the walk of workflow.py reaches its end (workflow.advance,
+before "DONE" in the log), as in XBulk. Plain text, for a person to read:
+  1. the run: surface, bulk, pseudopotentials, spin;
+  2. the slab: surface cell, stacking, termination, layers, symmetry of the faces;
+  3. the result: N*, V*, the surface energy (meV/A^2, J/m^2, meV per surface
+     atom) and the fit through the converged slabs, compared with it
+     (docs/surface_energy.md, sections 1-4);
+  4. the layer sweep: per slab the direct sigma, Boettger's, the relaxation
+     energy (relaxes from the ideal slab only, user 2026-12-15), and the first
+     two interlayer relaxations Dd12, Dd23 (surface.relaxation);
+  5. the vacuum sweep; the recheck;
+  6. the final slab, ready for pw.x (CELL_PARAMETERS, ATOMIC_POSITIONS in
+     Angstrom), and its relaxation plane by plane (docs/surface_energy.md, section 8);
+  7. the supercell, if any: its surface energy against the 1x1 one
+     (reconstruction?), its structure and relaxation;
+  8. the parameters: k-point grids, ecutwfc, dual with the UPF note,
+     tolerance, thresholds, notes (pressure of the oriented bulk).
+
+The UPF files are read here and only here, for the note on dual (as XBulk).
+"""
+
+import re
+import time
+
+import numpy as np
+
+from .kpoints import spacings
+from .slab import build_slab, face_exchange, orient, repeat
+from .surface import EV_PER_A2_IN_J_PER_M2, boettger, relaxation
+
+# Usual ecutrho / ecutwfc per kind of pseudopotential (UPF pseudo_type), as XBulk.
+USUAL_DUAL = {"NC": "4", "SL": "4", "US": "8-12", "PAW": "8-12"}
+
+
+def upf_note(path):
+    """What a UPF file says about its cutoffs, in one line (copied from XBulk's
+    output.upf_note): its kind with the usual dual, and the suggested cutoffs if
+    the file gives them. Used by text."""
+    try:
+        content = path.read_text(errors="replace")
+    except OSError as error:
+        return f"{path.name}: not readable ({error.strerror})"
+    kind = re.search(r'pseudo_type\s*=\s*"\s*(\w+)', content)
+    if kind is None:                                   # UPF v1: "  US  ..." in PP_HEADER
+        kind = re.search(r"<PP_HEADER>\s*\n.*\n\s*(NC|US|PAW|SL)\b", content)
+    kind = kind[1].upper() if kind else "?"
+    note = f"{path.name}: {kind}"
+    if kind in USUAL_DUAL:
+        note += f" (usual dual {USUAL_DUAL[kind]})"
+    wfc = re.search(r"Suggested minimum cutoff for wavefunctions:\s*([\d.]+)", content)
+    rho = re.search(r"Suggested minimum cutoff for charge density:\s*([\d.]+)", content)
+    if wfc is None:
+        header_wfc = re.search(r'wfc_cutoff\s*=\s*"\s*([-+\d.eEdD]+)', content)
+        header_rho = re.search(r'rho_cutoff\s*=\s*"\s*([-+\d.eEdD]+)', content)
+        if header_wfc and float(header_wfc[1].replace("D", "e")) > 0:
+            wfc, rho = header_wfc, header_rho
+    if wfc is None:
+        return note + "; no suggested cutoffs in the file"
+    ecut = float(wfc[1].replace("D", "e"))
+    note += f"; suggested ecutwfc {ecut:g} Ry"
+    if rho is not None:
+        ecutrho = float(rho[1].replace("D", "e"))
+        note += f", ecutrho {ecutrho:g} Ry (dual {ecutrho / ecut:.1f})"
+    return note
+
+
+def _check(value, tolerance):
+    """"within" or "ABOVE" a tolerance (as XBulk)."""
+    return "within" if abs(value) <= tolerance else "ABOVE"
+
+
+def _sigma(value):
+    """sigma in eV/A^2 -> "xx.xxx meV/A^2 = x.xxxx J/m^2"."""
+    return f"{value * 1000:.3f} meV/A^2 = {value * EV_PER_A2_IN_J_PER_M2:.4f} J/m^2"
+
+
+def ideal_slab(config, oriented, point):
+    """The slab of a Point at bulk positions (same atoms, order and tags as
+    its relax: slab.build_slab, repeated for a supercell): the reference of
+    surface.relaxation. Used by text."""
+    slab = build_slab(oriented, config.surface.termination, point.layers, point.vacuum)
+    return slab if point.supercell == (1, 1) else repeat(slab, point.supercell)
+
+
+def _structure(add, atoms):
+    """The cards of pw.x for a slab: CELL_PARAMETERS and ATOMIC_POSITIONS, Angstrom."""
+    add("CELL_PARAMETERS angstrom")
+    for row in atoms.cell.array:
+        add("  " + "  ".join(f"{x:14.8f}" for x in row))
+    add("ATOMIC_POSITIONS angstrom")
+    for symbol, r in zip(atoms.get_chemical_symbols(), atoms.positions):
+        add(f"  {symbol:3s}" + "".join(f"{x:14.8f}" for x in r))
+
+
+def _relaxation(add, result):
+    """The table of surface.relaxation (top face) and the asymmetry."""
+    add(f"{'plane':>5s} {'z_ideal':>9s} {'z_relaxed':>9s} {'dz_out':>8s} {'d_next':>8s}"
+        f" {'Dd (%)':>8s} {'rumpling':>8s} {'lateral':>8s}   (Angstrom from the slab centre;"
+        " plane 1 = outermost)")
+    for p in result.planes:
+        spacing = f"{p.spacing:8.4f}" if p.spacing is not None else f"{'-':>8s}"
+        change = f"{p.spacing_change:+8.2f}" if p.spacing_change is not None else f"{'-':>8s}"
+        add(f"{p.number:5d} {p.z_ideal:9.4f} {p.z_relaxed:9.4f} {p.outward:+8.4f} {spacing}"
+            f" {change} {p.rumpling:8.4f} {p.lateral:8.4f}")
+    add(f"top/bottom asymmetry of the spacings: {result.asymmetry:.3f} %"
+        "   (~0 for a symmetric slab relaxed well)")
+
+
+def text(config, result):
+    """The text of the results file (see the module docstring). Used by write."""
+    surface = config.surface
+    oriented = orient(config.structure, surface.miller)
+    tol = config.sigma_tol
+    final = result.final
+    layer_atoms = final.n_atoms / final.layers
+    area = result.area
+    out = []
+    add = out.append
+
+    # 1. the run
+    add(f"XSurf results: {config.prefix}    ({time.strftime('%Y-%m-%d %H:%M')})")
+    add(f"input: {config.source}")
+    structure = config.structure
+    bulk = (f"bravais {structure.bravais}: " + ", ".join(f"{k} = {v:g}" for k, v in
+                                                         structure.parameters.items())
+            if structure.bravais else "cell_vectors")
+    add(f"surface {tuple(surface.miller)} of the bulk {bulk};  spin: {config.spin}")
+    add("pseudopotentials: " + ", ".join(f"{e} {config.pseudos[e]}" for e in config.elements)
+        + f"  (folder {config.pseudo_dir})")
+
+    # 2. the slab
+    ideal = ideal_slab(config, oriented, final)
+    add("\n== The slab ==")
+    add(f"1x1 surface cell: |u| = {np.linalg.norm(oriented.vectors[0]):.4f} A, "
+        f"|v| = {np.linalg.norm(oriented.vectors[1]):.4f} A, angle {oriented.gamma:.2f} deg, "
+        f"area {area:.4f} A^2")
+    add("stacking: " + " ".join(f"{p.letter}({p.composition})" for p in oriented.stacking)
+        + f";  one period of w: {oriented.spacing:.4f} A")
+    add(f"termination {surface.termination};  a layer = {ideal.info['planes_per_layer']} "
+        f"plane(s), {layer_atoms:g} atom(s) in the 1x1 cell")
+    if face_exchange(ideal) is None:
+        add("NOTE: the two faces are NOT equivalent: sigma is the average of two different "
+            "faces; if the slab is polar, add a dipole correction (qe.system: tefield, dipfield)")
+
+    # 3. the result
+    add("\n== Surface energy ==")
+    add(f"converged: {final.layers} layers, vacuum {final.vacuum:g} A   "
+        f"(most converged computed: {result.layers_max} layers, {result.vacuum_max:g} A)")
+    add(f"sigma = {_sigma(final.sigma)}   ({final.per_atom:.2f} meV per surface atom)")
+    fit = result.fit
+    if fit is not None:
+        error = f" +- {fit.sigma_error * 1000:.3f}" if fit.sigma_error is not None else ""
+        add(f"fit (Fiorentini-Methfessel) through the {fit.n_points} converged slabs "
+            f"({result.layer_points[-fit.n_points].layers}-{result.layer_points[-1].layers} layers, "
+            f"{result.layer_vacuum:g} A): sigma = {fit.sigma * 1000:.3f}{error} meV/A^2")
+        difference = (fit.sigma - final.sigma) * area / layer_atoms * 1000
+        add(f"  fit - direct: {difference:+.3f} meV per surface atom   tolerance {tol:g}   "
+            f"{_check(difference, tol)}")
+        slope = (fit.eps - result.eps_bulk) * 1000
+        add(f"  slope - eps_bulk: {slope:+.3f} meV/atom   (large: slab and oriented bulk "
+            "are not consistent, sigma drifts with N)")
+
+    # 4. the layer sweep
+    points = result.layer_points
+    sigma_b = boettger([p.n_atoms for p in points], [p.energy for p in points], area)
+    add(f"\n== Layer sweep (vacuum {result.layer_vacuum:g} A) ==")
+    add(f"{'N':>3s} {'atoms':>5s} {'E (eV)':>16s} {'sigma meV/A^2':>13s} {'J/m^2':>7s}"
+        f" {'meV/atom':>9s} {'Boettger':>9s} {'E_relax':>8s} {'Dd12 %':>7s} {'Dd23 %':>7s}")
+    for p, b in zip(points, sigma_b):
+        planes = relaxation(ideal_slab(config, oriented, p), p.relaxed).planes
+        d12 = f"{planes[0].spacing_change:+7.2f}" if len(planes) > 1 and \
+            planes[0].spacing_change is not None else f"{'-':>7s}"
+        d23 = f"{planes[1].spacing_change:+7.2f}" if len(planes) > 2 and \
+            planes[1].spacing_change is not None else f"{'-':>7s}"
+        boett = f"{b * 1000:9.3f}" if b is not None else f"{'-':>9s}"
+        relax = f"{p.relaxation * 1000:8.3f}" if p.relaxation is not None else f"{'-':>8s}"
+        mark = " <" if p.layers == final.layers else ""
+        add(f"{p.layers:3d} {p.n_atoms:5d} {p.energy:16.6f} {p.sigma * 1000:13.3f}"
+            f" {p.sigma * EV_PER_A2_IN_J_PER_M2:7.4f} {p.per_atom:9.2f} {boett}"
+            f" {relax} {d12} {d23}{mark}")
+    add("E_relax: (E_first - E_final) / 2A, meV/A^2, only for relaxes from the ideal slab")
+
+    # 5. the vacuum sweep and the recheck
+    add(f"\n== Vacuum sweep ({final.layers} layers) ==")
+    add(f"{'vacuum (A)':>10s} {'E (eV)':>16s} {'sigma meV/A^2':>13s} {'meV/atom':>9s}")
+    for p in result.vacuum_points:
+        mark = " <" if p.vacuum == final.vacuum else ""
+        add(f"{p.vacuum:10g} {p.energy:16.6f} {p.sigma * 1000:13.3f} {p.per_atom:9.2f}{mark}")
+    check = result.check
+    difference = check.per_atom - final.per_atom
+    add(f"recheck: {check.layers} layers at {check.vacuum:g} A vs {final.layers} layers: "
+        f"{difference:+.2f} meV per surface atom   tolerance {tol:g}   {_check(difference, tol)}")
+    add(f"passes: {result.passes}   (more than 1: the convergence was lost and found again)")
+
+    # 6. the final slab
+    add(f"\n== Final slab: {final.layers} layers, vacuum {final.vacuum:g} A, relaxed ==")
+    _structure(add, final.relaxed)
+    add("relaxation (against the bulk positions):")
+    _relaxation(add, relaxation(ideal, final.relaxed))
+
+    # 7. the supercell
+    if result.super_final is not None:
+        sp = result.super_final
+        s1, s2 = sp.supercell
+        add(f"\n== Supercell {s1}x{s2} (outer layers rattled by {surface.rattle:g} A, "
+            f"{surface.rattle_layers} per face) ==")
+        add(f"at {sp.layers} layers, {sp.vacuum:g} A: sigma = {_sigma(sp.sigma)}   "
+            f"({sp.per_atom:.2f} meV per surface atom)")
+        add(f"supercell - 1x1: {result.super_delta:+.2f} meV per surface atom   tolerance {tol:g}")
+        if result.reconstruction:
+            add(f"RECONSTRUCTION: the {s1}x{s2} surface is lower; convergence checked in the "
+                f"supercell ({result.super_passes} pass(es)): {result.super_layers} layers, "
+                f"{result.super_vacuum:g} A")
+        elif result.super_delta > tol:
+            add("NOTE: the supercell is HIGHER than the 1x1 slab: the rattled relax did not go "
+                "back to the 1x1 minimum (look at its relax)")
+        else:
+            add("no reconstruction found (same surface energy as the 1x1 slab)")
+        _structure(add, sp.relaxed)
+        add("relaxation (against the bulk positions):")
+        _relaxation(add, relaxation(ideal_slab(config, oriented, sp), sp.relaxed))
+
+    # 8. the parameters
+    add("\n== Parameters ==")
+    add(f"ecutwfc = {config.ecutwfc:g} Ry, ecutrho = {config.dual * config.ecutwfc:g} Ry "
+        f"(dual = {config.dual:g}, your choice)")
+    for element in config.elements:
+        add(f"  note: {upf_note(config.pseudo_dir / config.pseudos[element])}")
+    grid = " ".join(map(str, result.grid))
+    add(f"k-points: bulk {' '.join(map(str, config.kpoints))} -> slab 1x1 {grid}"
+        + (f", supercell {' '.join(map(str, result.grid_super))}"
+           if result.super_final is not None else "")
+        + f", oriented bulk {' '.join(map(str, result.bulk_grid))}"
+        + (" (nosym)" if result.bulk_nosym else "") + ";  no shift")
+    add("  slab spacings: " + ", ".join(f"{s:.4f}" for s in
+                                        spacings(final.relaxed.cell.array, result.grid)[:2])
+        + " 1/A")
+    add(f"oriented bulk: eps = {result.eps_bulk:.6f} eV/atom, P = {result.bulk_pressure:.2f} kbar"
+        + (f"  -> da/a = -P/(3B) = {-result.bulk_pressure / 10 / (3 * config.bulk_modulus) * 100:+.3f} %"
+           f" (B = {config.bulk_modulus:g} GPa)" if config.bulk_modulus else ""))
+    add(f"tolerance: {tol:g} meV per surface atom (sigma * A / atoms per layer);  "
+        f"max_extra = {config.max_extra}")
+    add("pw.x thresholds: " + "; ".join(
+        f"{group}: " + ", ".join(f"{k} = {v:g}" for k, v in values.items())
+        for group, values in config.thresholds.items()))
+    if config.qe:
+        add("qe settings: " + "; ".join(
+            f"{namelist}: " + ", ".join(f"{k} = {v}" for k, v in values.items())
+            for namelist, values in config.qe.items()))
+    return "\n".join(out) + "\n"
+
+
+def results_path(config):
+    """<run folder>/<prefix>_results.txt."""
+    return config.run_folder / f"{config.prefix}_results.txt"
+
+
+def write(config, result):
+    """Write the results file and return its path. Used by workflow.advance."""
+    path = results_path(config)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text(config, result))
+    return path

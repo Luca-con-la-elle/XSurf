@@ -6,8 +6,7 @@ Units: energies in eV, lengths in Angstrom, sigma in eV/Angstrom^2 (meV/A^2
 and J/m^2 for the output, with the constants here).
 
 Who uses this module: workflow.py (surface_energy, per_surface_atom for the
-convergence rule; fit for the Result); planned: output.py (boettger, the
-tables, relaxation).
+convergence rule; fit for the Result) and output.text (boettger, relaxation).
 """
 
 from dataclasses import dataclass
@@ -36,7 +35,7 @@ def boettger(n_atoms, energies, area):
     """Boettger's sigma (section 3): eps(N) = [E(N) - E(N-1)] / (N_at(N) - N_at(N-1))
     from two consecutive slabs, then sigma_B(N) = [E(N) - N_at eps(N)] / (2 A).
     Returns one value per slab, None for the first (no previous one).
-    Planned: used by output.py."""
+    Used by output.text."""
     out = [None]
     for i in range(1, len(energies)):
         eps = (energies[i] - energies[i - 1]) / (n_atoms[i] - n_atoms[i - 1])
@@ -141,7 +140,7 @@ def relaxation(ideal, relaxed):
     relax (same order and tags). The two are aligned on their centre (mean z
     of the planes: fixed by the symmetry of a symmetric slab). Each face goes
     from its outermost plane to the middle of the slab; the spacings are
-    towards the centre. Planned: used by output.py."""
+    towards the centre. Used by output.text."""
     planes = _planes(ideal)
     tags = list(planes)
     centre_ideal = np.mean([ideal.positions[i, 2].mean() for i in planes.values()])

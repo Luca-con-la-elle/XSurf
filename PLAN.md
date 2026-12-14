@@ -7,9 +7,8 @@ there, and its lattice, ecutwfc, dual and k-point grid are the input here.
 Details: [docs/slab_generation.md](docs/slab_generation.md) (the slab from the Miller indices),
 [docs/surface_energy.md](docs/surface_energy.md) (σ, the fit, the relaxation analysis).
 
-Status (2026-12-15): steps 0-3 committed; step 4 written (daemon.py copied from XBulk, cli run /
-stop / status / daemon next to show; 285 tests), awaiting the user's commit. Next: step 5 (output
-+ README).
+Status (2026-12-15): steps 0-4 committed; step 5 written (output.py, README.md; 290 tests),
+awaiting the user's commit. All five steps written. Next: the test cluster (section 7).
 
 ---
 
@@ -43,7 +42,7 @@ stop / status / daemon next to show; 285 tests), awaiting the user's commit. Nex
   oscillate by ±3 meV/atom up to 18 layers and converge at N* = 14 with it (docs/surface_energy.md, section 6).
 - No dipole correction by default (symmetric slabs); a note for polar or asymmetric slabs.
 
-## 2. The sequence (`workflow.py`, planned)
+## 2. The sequence (`workflow.py`)
 
 | step | folder | calculations |
 |---|---|---|
@@ -78,7 +77,7 @@ stop / status / daemon next to show; 285 tests), awaiting the user's commit. Nex
   free from the relaxes that start from the ideal slab (the layer sweep): only a column of the
   layer table (user, 2026-12-15); no unrelaxed σ is reported.
 
-## 3. Input (as XBulk's; template + input_short, planned)
+## 3. Input (as XBulk's; template + input_short)
 
 ```yaml
 prefix:
@@ -118,7 +117,7 @@ bulk (≈ 0 if the lattice parameter is the equilibrium one of these settings) i
   lateral displacement, top/bottom asymmetry; Δd12 and Δd23 against N;
 - notes: UPF / dual (as XBulk), pressure of the oriented bulk (and Δa/a with B).
 
-## 5. Modules (planned)
+## 5. Modules
 
 | module | origin | does |
 |---|---|---|

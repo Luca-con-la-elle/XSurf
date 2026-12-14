@@ -25,7 +25,7 @@ The sequence (PLAN.md, section 2):
      tolerance (a reconstruction): relaxes in the supercell at (N_max, V*) and
      (N*, V_max), compared with (N*, V*); a lost parameter is swept again in
      the supercell                                                           5_super_check_p<n>
-  -> Result; DONE in the log (planned, step 5: the results file, output.py)
+  -> Result, written by output.write in <run folder>/<prefix>_results.txt; DONE
 
 Which calculation is which: a slab is identified by (layers, vacuum,
 supercell); the first phase that asks for it computes it, and a later phase
@@ -49,7 +49,7 @@ from dataclasses import dataclass, replace
 
 import numpy as np
 
-from . import slurm
+from . import output, slurm
 from .convergence import converged_index, next_step
 from .parser import read_output
 from .qe_input import calculation_name, pw_input
@@ -107,7 +107,7 @@ class Point:
 
 @dataclass(frozen=True)
 class Result:
-    """What the run found. Made by Replay.walk; planned: written by output.py."""
+    """What the run found. Made by Replay.walk; written by output.write."""
     eps_bulk: float                # eV per atom, oriented bulk
     bulk_pressure: float           # kbar, oriented bulk
     bulk_grid: tuple
@@ -413,8 +413,8 @@ class Replay:
 def advance(config, log, states, run=subprocess.run):
     """One beat for one run: replay its sequence and act. Returns
     ("running", None), ("failed", why) or ("done", Result); on failed / done
-    the run event (FAILED <why> / DONE) is written in the log. Planned: the
-    results file before DONE (output.py, step 5). Used by daemon.beat."""
+    the run event (FAILED <why> / DONE <results file>) is written in the log,
+    on done after the results file (output.write). Used by daemon.beat."""
     replay = Replay(config, log, states, run)
     try:
         result = replay.walk()
@@ -423,5 +423,6 @@ def advance(config, log, states, run=subprocess.run):
     except Failed as failure:
         log.run_event(config, f"FAILED {failure}")
         return "failed", str(failure)
-    log.run_event(config, "DONE")
+    path = output.write(config, result)              # before DONE: a failure here is retried
+    log.run_event(config, f"DONE {path}")
     return "done", result

@@ -1,6 +1,6 @@
 # Surface energy from slab calculations
 
-This note derives the formulas XSurf uses (`surface.py`, planned) to get the surface energy σ from
+This note derives the formulas XSurf uses (`surface.py`) to get the surface energy σ from
 the relaxed slabs, and defines the quantities of the relaxation analysis. Units: σ in meV/Å² and J/m².
 
 ---

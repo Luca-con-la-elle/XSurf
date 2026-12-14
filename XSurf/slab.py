@@ -27,7 +27,8 @@ The steps, for a structure (config.Structure) and indices (h, k, l):
  8. rattle (supercell, section 11), kpoint_grids (PLAN.md, section 2).
 
 Who uses this module: workflow.py (build_slab, oriented_bulk, kpoint_grids,
-rattle, repeat), cli.cmd_show (report); planned: output.py (report).
+rattle, repeat), cli.cmd_show (report), output.py (build_slab, repeat,
+face_exchange).
 """
 
 from dataclasses import dataclass
@@ -708,8 +709,7 @@ def kpoint_grids(bulk_cell, bulk_grid, slab_cell, oriented_cell, supercell=(1, 1
 
 
 def report(oriented, slab):
-    """The text printed by `XSurf show` (cli.cmd_show; planned: also in the
-    results file, output.py): vectors, checks, planes and stacking,
+    """The text printed by `XSurf show` (cli.cmd_show): vectors, checks, planes and stacking,
     terminations, symmetry of the slab."""
     u, v, w = oriented.vectors
     lines = [f"Surface {oriented.hkl} (conventional cell); on the primitive cell {oriented.p}",

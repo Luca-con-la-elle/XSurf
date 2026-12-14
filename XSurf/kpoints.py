@@ -16,7 +16,7 @@ Who uses this module:
 - config.load_config calls check_grid on the user's bulk grid
 - qe_input.pw_input calls check_grid, so no input is written with a bad grid
 - slab.kpoint_grids uses reciprocal_vectors
-- spacings: planned, written in the results file (output.py)
+- spacings: written in the results file (output.text)
 """
 
 import itertools
@@ -123,7 +123,7 @@ def spacings(cell, grid):
 
     check_grid cannot see a grid that is symmetric but too coarse along one axis.
     These three numbers help the user: they should be similar.
-    Planned: written in the results file (output.py).
+    Written in the results file (output.text).
     """
     # axis=1: length of each row, i.e. of each reciprocal vector
     return np.linalg.norm(reciprocal_vectors(cell), axis=1) / np.array(grid)

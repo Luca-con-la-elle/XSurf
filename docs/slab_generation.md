@@ -2,7 +2,7 @@
 
 This note explains how XSurf turns (bulk crystal, Miller indices, number of layers, vacuum,
 supercell) into a slab, what it guarantees about the result, and how it finds the atomic planes
-and their stacking. It is the reference for `slab.py` (planned) and for the discussion of step 0
+and their stacking. It is the reference for `slab.py` and for the discussion of step 0
 (PLAN.md, section 7).
 
 ---
@@ -211,7 +211,7 @@ A failed check is a bug of XSurf, not an error of the input:
 - **Letter**: the lateral position of that anchor atom; the same position modulo the 2D lattice =
   the same letter, also across kinds (NaCl(111): Na at A, Cl at B, Na at C, Cl at A, ...).
 - How many atoms a plane holds depends on the cell (1x1 or NxM): it is only reported.
-- `XSurf show file.yaml` (planned) prints u, v, the checks, the table of planes (height, spacing,
+- `XSurf show file.yaml` prints u, v, the checks, the table of planes (height, spacing,
   composition, letter) and the terminations, without submitting anything; with `--xyz` it also writes
   the slab as extxyz, to look at (ase gui, VESTA).
 

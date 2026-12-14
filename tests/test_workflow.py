@@ -48,7 +48,7 @@ def test_whole_run(make_config, cluster):
     assert all(p.relaxation is None for p in result.vacuum_points if p.phase == "2_vacuum")
     assert result.super_final is None and not result.reconstruction
     assert list(phases(config)) == ["0_bulk", "1_layers", "2_vacuum", "3_check_p1"]
-    assert Log().entries[-1][3] == "DONE"
+    assert Log().entries[-1][3].startswith("DONE ")
 
 
 def test_each_slab_computed_once(make_config, cluster):

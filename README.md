@@ -1,0 +1,173 @@
+# XSurf — user guide
+
+XSurf converges a surface slab with Quantum ESPRESSO (`pw.x`) on a SLURM cluster. From the
+bulk converged with XBulk and the Miller indices of a surface it
+
+1. builds the slab: the primitive 1x1 surface cell, its atomic planes and their stacking,
+   and checks the result against the bulk;
+2. computes the bulk in the slab's own cell (the reference energy of the surface energy);
+3. converges the **number of layers**, then the **vacuum**, every point a relax with all atoms
+   free, on the surface energy σ;
+4. checks again the layers at the chosen vacuum;
+5. optionally relaxes the converged slab in an N×M **supercell**, with the outer layers
+   rattled, to look for reconstructions (and checks the convergence there if it finds one);
+6. writes σ (direct, Boettger, fit), the relaxed structure ready for pw.x and its
+   relaxation plane by plane, in one file.
+
+**What XSurf does not do**: it does not check your input (as XBulk). It only checks that
+everything it needs is there and that your bulk k-point grid respects the symmetry of the
+lattice. It does not converge ecutwfc or the k-point density again: they are the bulk's.
+
+The design is in [PLAN.md](PLAN.md); the physics in
+[docs/slab_generation.md](docs/slab_generation.md) (the slab from the Miller indices) and
+[docs/surface_energy.md](docs/surface_energy.md) (σ, the fit, the relaxation analysis).
+
+---
+
+## 1. Install (once per cluster)
+
+```bash
+git clone <the XSurf repository> && cd XSurf
+module load python/3.11          # any python >= 3.10 ("module avail python")
+./install.sh                     # or ./install.sh /path/to/python3.11
+XSurf --help                     # in a new shell, without loading anything
+```
+
+`install.sh` creates a virtual environment in `XSurf/.venv` (~400 MB: numpy, scipy, ASE,
+spglib), installs XSurf in it and links the command `XSurf` into `~/.local/bin`. After a
+`git pull` nothing needs to be reinstalled; stop and start the daemon (`XSurf daemon stop`,
+`XSurf daemon start`) so that it runs the new code.
+
+XSurf and XBulk are independent: two commands, two daemons, two logs (`~/.xsurf`, `~/.xbulk`).
+
+## 2. Write the input
+
+```bash
+cp input_template.yaml Au_111.yaml     # every entry explained in full
+cp input_short.yaml Au_111.yaml        # the same entries, one-line comments
+```
+
+| entry | what |
+|---|---|
+| `structure` | the **bulk**, exactly as in XBulk: paste XBulk's lattice parameters (they must be the equilibrium ones of these settings) |
+| `pseudo_dir`, `pseudos`, `dual`, `spin` | as in XBulk |
+| `ecutwfc`, `kpoints` | the values converged on the bulk (the grid of the primitive cell) |
+| `surface` | `miller` on the conventional cell (`[1,1,1]`, hexagonal also `[0,0,0,1]`); `termination`; `supercell` (`[2,2]` to look for reconstructions); `rattle`, `rattle_layers` |
+| `convergence` | the layer and vacuum sweeps (start, step, nstep), `sigma_meV_atom` (default 5), `max_extra` |
+| `bulk_modulus_GPa` | optional: only to turn the pressure of the oriented bulk into an error on a |
+| `thresholds`, `qe` | pw.x settings, already at XSurf's defaults |
+| `outdir`, `cluster` | as in XBulk (`$XSURF_NAME` in the job script) |
+
+Filled example: [examples/Au_111.yaml](examples/Au_111.yaml).
+
+### Look at the slab first
+
+```bash
+XSurf show Au_111.yaml                       # nothing is submitted
+XSurf show Au_111.yaml --layers 7 --xyz Au.xyz
+```
+
+It prints the surface cell (u, v, angle, area), the checks of the slab, the atomic planes of
+the stacking period (height, spacing, kind, letter, composition) with the stacking (fcc(111):
+`A B C`), the terminations (equivalent starting planes grouped), whether the two faces are
+equivalent, and the k-point grids. `--xyz` writes the slab to look at (`ase gui Au.xyz`, VESTA).
+Choose `termination` here when there is more than one (compounds, hcp(10-10), ...).
+
+### The slab, in short
+
+- **Miller indices on the conventional cell** of your lattice (cubic for fcc / bcc, hexagonal
+  for hex). The top face of the slab is (hkl).
+- **The 1x1 cell is primitive** (fcc(111): one atom per plane), with the two shortest in-plane
+  vectors at 90°–120° (120° for hexagonal nets). A supercell only if you ask for it.
+- **A layer** is the smallest block of atomic planes with the bulk composition: one atomic plane
+  for an element.
+- **c is perpendicular** to the surface; the **vacuum** is the gap between the outermost atoms
+  of two images; the slab is centred in the cell.
+- **Every slab is checked**: normal along G_hkl, in-plane vectors of the bulk lattice, primitive
+  cell, c perpendicular, atoms on bulk sites. A failure is a bug of XSurf: tell its author.
+
+### The convergence, in short
+
+- σ is converged on the energy per surface atom, σ·A/(atoms per layer): a point is converged
+  when at least 3 later points have been computed and all of them agree within
+  `sigma_meV_atom` (default 5 meV/atom: the surface energy oscillates with the number of
+  layers, docs/surface_energy.md, section 6).
+- Layers first, at the vacuum in the middle of the vacuum sweep; then the vacuum at the chosen
+  number of layers, each relax starting from the relaxed slab; then the most converged number
+  of layers is computed at the chosen vacuum: if it disagrees, the layers are swept again
+  there (and the vacuum after them).
+- The bulk reference is computed in the slab's own cell with the same in-plane k-points, so
+  their errors cancel in σ.
+- With a supercell, the 1x1 grid is rounded so that the supercell samples exactly the same
+  k-points: without a reconstruction it gives the same σ. A lower σ (by more than the
+  tolerance) is a reconstruction, and the layers and vacuum are checked again in the supercell.
+
+## 3. The job script (`cluster`)
+
+As in XBulk: the whole job script after `cluster: |`; the pw.x line reads `$XSURF_NAME.pwi` and
+writes `$XSURF_NAME.pwo`; no `--job-name`, `--chdir`, `--array`, `--output`, `--error`.
+`#SBATCH --time` sets pw.x's `max_seconds` (90 %). Slab relaxes are much longer than a bulk
+scf: give them enough time and nodes.
+
+## 4. Run
+
+```bash
+XSurf run Au_111.yaml            # start the run (and the daemon, if not running)
+XSurf status                     # the daemon and every active run, with its last event
+XSurf status Au_111.yaml -n 40   # the last 40 lines of the log of this run
+XSurf stop Au_111.yaml           # scancel its jobs; XSurf run restarts it
+XSurf daemon status | start | stop
+```
+
+As in XBulk, every command ends at once and the **daemon** (one per user, on the login node, a
+beat every 2 minutes) does the work. It keeps no memory of its own: if it stops, start it again
+and it goes on. Automatic restart, in `crontab -e`:
+
+```
+*/10 * * * * bash -lc "$HOME/.local/bin/XSurf daemon start"
+```
+
+A calculation that fails stops the run (`FAILED ...` in the log): look at its `.pwo` and
+`slurm-<job>_<task>.out`, fix what is needed, then `XSurf run` again (good calculations kept,
+each calculation submitted at most 1 + `max_extra` times).
+
+## 5. What you get
+
+- **the results**: `<run_dir>/<prefix>/<prefix>_results.txt`:
+  - the slab: cell, stacking, termination, layer, symmetry of the faces;
+  - σ at the converged slab in meV/Å², J/m² and meV per surface atom; the fit
+    (Fiorentini–Methfessel) through the converged slabs compared with it;
+  - the layer sweep: σ, Boettger's σ, the relaxation energy (relaxes from the ideal slab), Δd12
+    and Δd23 per number of layers; the vacuum sweep; the recheck;
+  - the final relaxed slab as `CELL_PARAMETERS angstrom` and `ATOMIC_POSITIONS angstrom`, and
+    its relaxation plane by plane (displacement from the bulk position, Δd_ij %, rumpling,
+    lateral displacement, top/bottom asymmetry);
+  - the supercell (if asked): its σ against the 1x1 one, RECONSTRUCTION or not, its structure;
+  - k-point grids, ecutwfc / ecutrho / dual with what the UPF files suggest, the oriented bulk
+    (energy, pressure, Δa/a), tolerance, thresholds.
+- **the log**: `~/.xsurf/xsurf.log`, one line per event, as XBulk's.
+
+The run folder `<run_dir>/<prefix>/`:
+
+```
+job.sh
+0_bulk/                          the oriented bulk (scf)
+1_layers/  2_vacuum/             the two sweeps
+3_check_p1/  3_vacuum_p1/ ...    the recheck (and the sweeps done again, if needed)
+4_super/  5_super_check_p1/      the supercell and its checks
+<phase>/<name>/<name>.pwi, .pwo  one folder per calculation
+<prefix>_results.txt
+```
+
+A slab is computed once: a later phase that needs it (e.g. the vacuum sweep at the layer sweep's
+vacuum) uses the one already there. Names: `Au_111_t0_N_7_vac_12_1x1_k_16_16_1_relax` (prefix,
+surface, termination, layers, vacuum, supercell, grid). Use a new `prefix` for a new run.
+pw.x's own files are in `<outdir>/<prefix>/<phase>/<name>/`, never removed by XSurf.
+
+## 6. Limits
+
+- A relax finds only displacive reconstructions, commensurate with the supercell: those that
+  add or remove atoms (Au(110) missing row, the Au(111) herringbone) cannot appear.
+- Non-stoichiometric slabs and chemical potentials are out of scope; a slab whose two faces
+  differ gives their average σ (a note in the results); polar slabs need your dipole correction.
+- ecutwfc and the k-point density are the bulk's: not converged again for the slab.
