@@ -7,8 +7,8 @@ there, and its lattice, ecutwfc, dual and k-point grid are the input here.
 Details: [docs/slab_generation.md](docs/slab_generation.md) (the slab from the Miller indices),
 [docs/surface_energy.md](docs/surface_energy.md) (σ, the fit, the relaxation analysis).
 
-Status (2026-12-15): steps 0 and 1 committed; step 2 written (slurm.py and log.py copied from
-XBulk with the names changed, 238 tests), awaiting the user's commit. Next: step 3.
+Status (2026-12-15): steps 0-2 committed; step 3 written (parser, convergence, surface, workflow,
+fake cluster; 269 tests), awaiting the user's commit. Next: step 4 (daemon + cli run/stop/status).
 
 ---
 
@@ -49,12 +49,19 @@ XBulk with the names changed, 238 tests), awaiting the user's commit. Next: step
 | 0 | `0_bulk` | scf of the oriented bulk cell (u, v, w): ε_bulk per atom, pressure |
 | 1 | `1_layers` | relax for N = start + i·step layers, at the vacuum V_ref = the middle of the initial vacuum sweep (user, 2026-12-14) |
 | 2 | `2_vacuum` | relax at N*, vacuum = start + i·step, each from the relaxed (N*, V_ref) recentred |
-| 3 | `3_check_pN` | recheck: (N_max, V*) against (N*, V*); lost → layer sweep again at V*, then 2-3 again (at most 3 passes) |
+| 3 | `3_check_pN`, `3_vacuum_pN` | recheck: (N_max, V*) against (N*, V*); lost → layer sweep again at V* (in `3_check_pN`), vacuum sweep again at the new N* (`3_vacuum_pN`), then the recheck again (at most 3 passes) |
 | 4 | `4_super` | only with a supercell: NxM from the relaxed 1x1, the 2 outer layers of each face rattled symmetrically, relax at (N*, V*) |
 | 5 | `5_super_check_pN` | only if σ(NxM) < σ(1x1) − tol (a reconstruction): relaxes in the NxM at (N_max, V*) and (N*, V_max), compared with (N*, V*); a lost parameter is swept again in the NxM |
 
-- Each sweep: σ_relaxed of each point (docs/surface_energy.md, (2)) with XBulk's convergence rule.
-  `convergence.converged_index` is generalized to a list of (values, tolerance).
+- Each sweep: the relaxed surface energy per surface atom (σA/n_layer, meV) of each point with
+  XBulk's convergence rule; `convergence.converged_index` is generalized to a list of
+  (values, tolerance).
+- **Each slab computed once**: a slab is (layers, vacuum, supercell); the first phase that asks for
+  it computes it, later phases reuse it (`workflow.Replay.calc`): the point V_ref of the vacuum
+  sweep is the point N* of the layer sweep, the (N*, V*) of the recheck is the vacuum sweep's.
+- **Where a relax starts** (`workflow.Replay.start`): the relaxed 1x1 slab with the same layers
+  (same vacuum if computed, else the first computed), recentred with the new vacuum; otherwise the
+  ideal slab. A supercell: that 1x1 slab repeated and rattled. Deterministic (the replay).
 - **Why the supercell needs no new sweep without a reconstruction**: the in-plane k-grid of the 1x1
   is rounded up to a multiple of (s1, s2), so the NxM samples exactly the same k-points folded back
   (docs/slab_generation.md, section 11). An unreconstructed surface is then the same system in the
@@ -66,8 +73,9 @@ XBulk with the names changed, 238 tests), awaiting the user's commit. Next: step
   the same N_1,2 and N_3 = ceil(|b_3|/Δk). Symmetry checked by `kpoints.check_grid` (from XBulk);
   the oriented bulk keeps the cubic symmetries that mix w with u, v, so when its grid breaks them it
   is computed with `nosym` (docs/surface_energy.md, section 2).
-- **Relax**: every atom free, fixed cell. The first scf energy of each relax is the unrelaxed slab:
-  σ_unrelaxed and the relaxation energy come for free.
+- **Relax**: every atom free, fixed cell. The relaxation energy (E_first − E_final)/(2A) comes for
+  free from the relaxes that start from the ideal slab (the layer sweep): only a column of the
+  layer table (user, 2026-12-15); no unrelaxed σ is reported.
 
 ## 3. Input (as XBulk's; template + input_short, planned)
 
@@ -102,7 +110,7 @@ bulk (≈ 0 if the lattice parameter is the equilibrium one of these settings) i
 
 `<run>/<prefix>_results.txt` (and the global log `~/.xsurf/xsurf.log`):
 - the slab: u, v, the checks, planes and stacking, termination, symmetric / polar notes;
-- σ(N): direct (relaxed), unrelaxed, Boettger, relaxation energy; σ(V); the fit
+- σ(N): direct (relaxed), Boettger, relaxation energy (layer sweep only); σ(V); the fit
   (σ_fit vs σ(N*), ε_fit vs ε_bulk); N*, V*, k-grids; σ in meV/Å² and J/m²;
 - the final 1x1 slab (and the NxM one): `CELL_PARAMETERS angstrom` + `ATOMIC_POSITIONS`, ready for pw.x;
 - the relaxation analysis (docs/surface_energy.md, section 8): per plane Δz, d_ij, Δd_ij %, rumpling,
@@ -116,13 +124,13 @@ bulk (≈ 0 if the lattice parameter is the equilibrium one of these settings) i
 | `slurm.py`, `log.py`, `daemon.py` | XBulk, renamed (`$XSURF_NAME`, jobs `XS_`, `~/.xsurf/`) | job arrays, squeue, the global log, the daemon |
 | `cli.py` | XBulk + `show` | `XSurf run / stop / status / daemon / show` |
 | `lattice.py`, `kpoints.py` | XBulk | conventional and primitive cells, k-grid symmetry |
-| `parser.py` | XBulk + first scf energy | pw.x output |
+| `parser.py` | XBulk, scf + relax, + first scf energy | pw.x output (pressure required only for the bulk scf) |
 | `qe_input.py` | XBulk, scf + relax only | pw.x input |
 | `convergence.py` | XBulk, generalized | the convergence rule |
 | `config.py` | new (XBulk's helpers) | YAML → Config |
 | `slab.py` | new | Miller → primitive indices → extended Euclid → Gauss → planes, stacking, terminations → N layers + vacuum; oriented bulk; supercell; symmetric rattle (orbits of the face exchange); k-grids; `check_slab`; `report` |
 | `surface.py` | new, pure functions | σ direct, Boettger, fit; relaxation analysis |
-| `workflow.py` | new on XBulk's `Replay` | the steps of section 2 |
+| `workflow.py` | new on XBulk's `Replay` | the steps of section 2: `Replay.bulk / calc / start / points / sweep / walk`, `advance`, `recentre` |
 | `output.py` | new on XBulk's | the results file |
 
 `pyproject.toml`: numpy, scipy, pyyaml, ase (3.29-3.30), spglib (2.x), pytest.

@@ -81,15 +81,17 @@ XSurf compares, with the tolerance, as it compares the fit of XBulk (a compariso
 - ε_fit with ε_bulk of the oriented bulk, in meV/atom: a large difference means the slab and the
   bulk are not consistent (k-points along z, ecut, smearing), and it predicts the drift of (2).
 
-## 5. Relaxed and unrelaxed surface energy
+## 5. Relaxed surface energy and relaxation energy
 
 Every point of the sweeps is a relax with all the atoms free (a symmetric slab: both faces relax
-the same way):
+the same way). σ(N) = (2) with the final energy of the relax: the only σ XSurf converges and reports.
 
-- σ_relaxed(N) = (2) with the final energy of the relax: this is the σ used for the convergence;
-- σ_unrelaxed(N) = (2) with the energy of the **first scf** of the relax, which is the slab with the
-  bulk positions: free, no extra calculation;
-- relaxation energy per face and per area: (E_first − E_final) / (2A) = σ_unrelaxed − σ_relaxed ≥ 0.
+The **relaxation energy** per face and per area, (E_first − E_final) / (2A) ≥ 0, comes for free
+from the first scf of the relax, but only when the relax starts from the ideal slab (bulk
+positions): the layer sweep. The relaxes of the vacuum sweep and of the supercell start from
+relaxed (or rattled) slabs, so their first energy means nothing (workflow.Point.relaxation = None).
+It is reported only as a column of the layer table (user, 2026-12-15): how much the relaxation
+weighs on σ (small for Au(111), larger for open faces). An unrelaxed σ is not reported.
 
 ## 6. Convergence in N and in vacuum
 

@@ -1,0 +1,427 @@
+"""The sequence of the calculations of a run, REPLAYED from the files at every
+beat of the daemon (as XBulk, decision of 2026-12-12: no state file).
+
+advance(config, log, states) starts from the beginning every time and walks
+the sequence: each step asks for a group of calculations (Replay.group); a
+group whose outputs are all there and good gives its results, and the walk
+goes on; a group with calculations still missing submits them (one job array
+per phase folder, slurm.submit) and the walk stops there until the next beat.
+The same files always give the same walk.
+
+The sequence (PLAN.md, section 2):
+  0. scf of the oriented bulk (slab.oriented_bulk): eps_bulk per atom      0_bulk
+  1. layer sweep: a relax per number of layers, at V_ref = the middle
+     of the vacuum sweep (config.Sweep.middle)                              1_layers
+  2. vacuum sweep at the chosen N*, each relax from the relaxed (N*, V_ref)  2_vacuum
+     (each sweep: convergence.converged_index on the surface energy per
+     surface atom, surface.per_surface_atom; a point added with the same step
+     while none has 3 converged ones after it, at most max_extra)
+  3. recheck: (N_max, V*) against (N*, V*); lost -> the layer sweep again at
+     V* from N*, then the vacuum sweep at the new N*                         3_check_p<n>,
+                                                                             3_vacuum_p<n>
+  4. supercell (only if surface.supercell is not [1, 1]): (N*, V*) in the
+     s1 x s2 cell, outer layers rattled (slab.rattle), relaxed               4_super
+  5. if its surface energy is LOWER than the 1x1 one by more than the
+     tolerance (a reconstruction): relaxes in the supercell at (N_max, V*) and
+     (N*, V_max), compared with (N*, V*); a lost parameter is swept again in
+     the supercell                                                           5_super_check_p<n>
+  -> Result; DONE in the log (planned, step 5: the results file, output.py)
+
+Which calculation is which: a slab is identified by (layers, vacuum,
+supercell); the first phase that asks for it computes it, and a later phase
+that needs the same slab reuses it (Replay.calc): e.g. the point V_ref of the
+vacuum sweep is the point N* of the layer sweep. Where a relax starts
+(Replay.start): from the relaxed 1x1 slab with the same layers (the one at the
+same vacuum if computed, otherwise the first computed), recentred with the new
+vacuum (the user's choice, 2026-12-14: shorter relaxes); without one, from the
+ideal slab (slab.build_slab). A supercell starts from that 1x1 slab repeated
+and rattled. Deterministic: the walk always meets the calculations in the same
+order, so the replay writes the same inputs.
+
+Each calculation lives in <run folder>/<phase>/<name>/ (<name>.pwi, <name>.pwo),
+its pw.x outdir in <outdir>/<prefix>/<phase>/<name>/ (never removed);
+<name> is qe_input.calculation_name. Every event goes to the global log (log.Log).
+Planned: used by the daemon (step 4).
+"""
+
+import subprocess
+from dataclasses import dataclass, replace
+
+import numpy as np
+
+from . import slurm
+from .convergence import converged_index, next_step
+from .parser import read_output
+from .qe_input import calculation_name, pw_input
+from .slab import build_slab, kpoint_grids, orient, oriented_bulk, rattle, repeat
+from .structure import build_atoms
+from .surface import fit, per_surface_atom, surface_energy
+
+# Most passes of the recheck (3) and of the supercell check (5) before the run stops.
+MAX_PASSES = 3
+
+
+class Wait(Exception):
+    """Some calculation of the current group is not done: stop the walk here."""
+
+
+class Failed(Exception):
+    """The run cannot go on: a calculation failed, a sweep did not converge.
+    The message goes to the log ("FAILED <why>")."""
+
+
+@dataclass(frozen=True)
+class Calc:
+    """One calculation: phase folder, name (qe_input.calculation_name), kind
+    ("scf" or "relax"), the starting atoms (ASE Atoms), the k-point grid; for a
+    slab also its layers, vacuum and supercell; nosym for the oriented bulk."""
+    phase: str
+    name: str
+    kind: str
+    atoms: object
+    kpoints: tuple
+    layers: int | None = None
+    vacuum: float | None = None
+    supercell: tuple = (1, 1)
+    nosym: bool = False
+    ideal: bool = False            # the relax starts from the ideal slab (bulk positions)
+
+
+@dataclass(frozen=True)
+class Point:
+    """A relaxed slab and its surface energies. Made by Replay.points."""
+    layers: int
+    vacuum: float                  # Angstrom, the gap of the starting slab
+    supercell: tuple
+    phase: str                     # where it was computed
+    name: str
+    n_atoms: int
+    energy: float                  # eV, relaxed
+    start: object                  # ASE Atoms before the relax
+    relaxed: object                # ASE Atoms after the relax (same order, tags, cell)
+    per_atom: float                # meV per surface atom, relaxed (the convergence rule)
+    sigma: float                   # eV/A^2, relaxed
+    relaxation: float | None       # eV/A^2 per face gained by the relax, (E_first - E) / (2 A);
+                                   # only for a relax from the ideal slab, otherwise None
+
+
+@dataclass(frozen=True)
+class Result:
+    """What the run found. Made by Replay.walk; planned: written by output.py."""
+    eps_bulk: float                # eV per atom, oriented bulk
+    bulk_pressure: float           # kbar, oriented bulk
+    bulk_grid: tuple
+    bulk_nosym: bool
+    grid: tuple                    # 1x1 slabs
+    grid_super: tuple              # supercell slabs
+    area: float                    # 1x1 surface cell, A^2
+    layer_points: tuple            # Point of the last layer sweep (at layer_vacuum)
+    layer_vacuum: float
+    vacuum_points: tuple           # Point of the last vacuum sweep (at layers)
+    layers: int                    # N*
+    vacuum: float                  # V*
+    layers_max: int                # most converged N computed
+    vacuum_max: float              # most converged V computed
+    final: Point                   # the 1x1 slab at (N*, V*)
+    check: Point                   # the last recheck (N_max, V*)
+    fit: object                    # surface.SlabFit through the converged layer points, or None
+    passes: int                    # passes of step 3
+    super_final: Point | None      # the supercell at its (N*, V*), or None
+    super_delta: float | None      # meV per surface atom: supercell - 1x1
+    reconstruction: bool           # super_delta < -tolerance
+    super_layers: int | None
+    super_vacuum: float | None
+    super_passes: int              # passes of step 5 (0: not needed)
+
+
+def recentre(atoms, vacuum):
+    """The slab with `vacuum` Angstrom between its outermost atoms and their
+    images: c = thickness + vacuum, the slab centred in c, x and y unchanged.
+    Used by Replay.start (a relaxed slab reused at another vacuum)."""
+    out = atoms.copy()
+    z = out.positions[:, 2]
+    c = float(z.max() - z.min()) + vacuum
+    out.positions[:, 2] += c / 2 - (z.max() + z.min()) / 2
+    cell = out.cell.array.copy()
+    cell[2] = (0.0, 0.0, c)
+    out.set_cell(cell)
+    out.info.update(atoms.info, vacuum=float(vacuum))
+    return out
+
+
+class Replay:
+    """One walk of the sequence of a run (see the module docstring).
+
+    config: config.Config; log: log.Log; states: slurm.queue() of this beat;
+    run: subprocess.run (the tests give a fake cluster)."""
+
+    def __init__(self, config, log, states, run=subprocess.run):
+        self.config, self.log, self.states, self.run = config, log, states, run
+        self.folder = config.run_folder
+        surface = config.surface
+        self.oriented = orient(config.structure, surface.miller)
+        self.bulk_atoms = oriented_bulk(self.oriented)
+        probe = build_slab(self.oriented, surface.termination, config.layers.start,
+                           config.vacuum.middle)
+        self.grid, self.grid_super, self.bulk_grid, self.bulk_nosym = kpoint_grids(
+            build_atoms(config.structure).cell.array, config.kpoints, probe.cell.array,
+            self.bulk_atoms.cell.array, surface.supercell)
+        self.area = self.oriented.area
+        self.calcs = {}            # (layers, vacuum, supercell) -> Calc, first request wins
+        self.relaxed = {}          # (layers, vacuum) -> relaxed 1x1 Atoms, in walk order
+        self.eps = None            # eV per atom, set by bulk()
+
+    # ----------------------------------------------------- one group of calculations
+
+    def outdir(self, phase, name):
+        """pw.x's outdir of a calculation: <outdir>/<prefix>/<phase>/<name>
+        (config.Config.scratch_folder), as XBulk. Used by _submit."""
+        return self.config.scratch_folder / phase / name
+
+    def group(self, calcs):
+        """The outputs (parser.PwOutput) of calcs, in order, once all are good.
+        As XBulk's Replay.group (same states, same log events, at most
+        1 + max_extra submissions), with each calculation in its own phase
+        folder: the missing ones are submitted as one job array per phase."""
+        prefix = self.config.prefix
+        outputs, missing, waiting = {}, [], False
+        for calc in calcs:
+            key = (calc.phase, calc.name)
+            if key in outputs:
+                continue
+            pwo = self.folder / calc.phase / calc.name / f"{calc.name}.pwo"
+            submit = self.log.last_submit(prefix, calc.phase, calc.name)
+            state = None if submit is None else slurm.task_state(self.states, submit[1], submit[2])
+            last = self.log.last_event(prefix, calc.phase, calc.name)
+            if state is not None:
+                if state == "RUNNING" and last.startswith("SUBMIT"):
+                    self.log.write(self.config, calc.phase, calc.name, "RUNNING")
+                waiting = True
+                continue
+            output = read_output(pwo, calc.kind) if pwo.exists() else None
+            if output is not None and output.ok:
+                if last != "OK":
+                    self.log.write(self.config, calc.phase, calc.name, "OK")
+                outputs[key] = output
+            elif submit is None or submit[0] < self.log.last_start(prefix):
+                times = self.log.submissions(prefix, calc.phase, calc.name)
+                if times > self.config.max_extra:
+                    raise Failed(f"{calc.phase}/{calc.name}: submitted {times} times "
+                                 f"(at most 1 + max_extra = {1 + self.config.max_extra})")
+                if all((c.phase, c.name) != key for c in missing):
+                    missing.append(calc)
+            else:
+                why = "; ".join(output.problems) if output else \
+                    f"no output (see {calc.phase}/slurm-{submit[1]}_{submit[2]}.out)"
+                if not (last or "").startswith("FAILED"):
+                    self.log.write(self.config, calc.phase, calc.name, f"FAILED {why}")
+                raise Failed(f"{calc.phase}/{calc.name}: {why}")
+        if missing:
+            self._submit(missing)
+            waiting = True
+        if waiting:
+            raise Wait
+        return [outputs[(c.phase, c.name)] for c in calcs]
+
+    def _submit(self, missing):
+        """Write the inputs of the missing calculations and submit them, one
+        job array per phase; SUBMIT <job>_<task> in the log for each."""
+        phases = list(dict.fromkeys(c.phase for c in missing))
+        for phase in phases:
+            names = []
+            for calc in (c for c in missing if c.phase == phase):
+                folder = self.folder / phase / calc.name
+                folder.mkdir(parents=True, exist_ok=True)
+                (folder / f"{calc.name}.pwo").unlink(missing_ok=True)     # an old, failed output
+                outdir = self.outdir(phase, calc.name)
+                outdir.mkdir(parents=True, exist_ok=True)
+                (folder / f"{calc.name}.pwi").write_text(
+                    pw_input(self.config, calc.atoms, calc.kpoints, calc.kind, calc.name,
+                             outdir=outdir, nosym=calc.nosym))
+                names.append(calc.name)
+            job = slurm.submit(self.folder / slurm.JOB_SCRIPT, self.folder / phase,
+                               f"XS_{self.config.prefix}_{phase}", names, run=self.run)
+            for task, name in enumerate(names):
+                self.log.write(self.config, phase, name, f"SUBMIT {job}_{task}")
+
+    # ------------------------------------------------------------- the calculations
+
+    def bulk(self):
+        """Step 0: the oriented bulk. Sets self.eps (eV per atom); returns its
+        pressure (kbar)."""
+        name = calculation_name(self.config, "scf", self.bulk_grid)
+        output, = self.group([Calc("0_bulk", name, "scf", self.bulk_atoms, self.bulk_grid,
+                                   nosym=self.bulk_nosym)])
+        self.eps = output.energy / output.n_atoms
+        return output.pressure
+
+    def start(self, layers, vacuum, supercell):
+        """The starting atoms of a relax (module docstring), and whether they
+        are the ideal slab (bulk positions, not rattled): only then the first
+        scf of the relax is the unrelaxed slab (Point.relaxation)."""
+        base = self.relaxed.get((layers, vacuum))
+        if base is None:
+            base = next((a for (n, _), a in self.relaxed.items() if n == layers), None)
+        surface = self.config.surface
+        if base is None:
+            atoms = build_slab(self.oriented, surface.termination, layers, vacuum)
+        else:
+            atoms = recentre(base, vacuum)
+        if tuple(supercell) != (1, 1):
+            atoms, _ = rattle(repeat(atoms, supercell), surface.rattle, surface.rattle_layers)
+        return atoms, base is None and tuple(supercell) == (1, 1)
+
+    def calc(self, phase, layers, vacuum, supercell=(1, 1)):
+        """The relax of the slab (layers, vacuum, supercell): the one already
+        asked for by an earlier phase, or a new one in `phase`."""
+        key = (layers, round(float(vacuum), 6), tuple(supercell))
+        if key not in self.calcs:
+            grid = self.grid if tuple(supercell) == (1, 1) else self.grid_super
+            name = calculation_name(self.config, "relax", grid, layers, vacuum, supercell)
+            atoms, ideal = self.start(layers, vacuum, supercell)
+            self.calcs[key] = Calc(phase, name, "relax", atoms, grid, layers, float(vacuum),
+                                   tuple(supercell), ideal=ideal)
+        return self.calcs[key]
+
+    def points(self, calcs):
+        """Relax the slabs of calcs (one group) and return their Point. The
+        relaxed 1x1 slabs are kept (self.relaxed) as starts of later relaxes."""
+        out = []
+        for calc, output in zip(calcs, self.group(calcs)):
+            relaxed = calc.atoms.copy()
+            labels = [label for label, _ in output.positions]
+            if labels != relaxed.get_chemical_symbols():
+                raise Failed(f"{calc.phase}/{calc.name}: the relaxed atoms do not match the input")
+            relaxed.set_scaled_positions(np.array([x for _, x in output.positions]))
+            s1, s2 = calc.supercell
+            area = self.area * s1 * s2
+            layer_atoms = output.n_atoms / calc.layers
+            out.append(Point(
+                calc.layers, calc.vacuum, calc.supercell, calc.phase, calc.name, output.n_atoms,
+                output.energy, calc.atoms, relaxed,
+                per_surface_atom(output.energy, output.n_atoms, self.eps, layer_atoms) * 1000,
+                surface_energy(output.energy, output.n_atoms, self.eps, area),
+                (output.first_energy - output.energy) / (2 * area) if calc.ideal else None))
+            if calc.supercell == (1, 1):
+                self.relaxed.setdefault((calc.layers, calc.vacuum), relaxed)
+        return out
+
+    def point(self, phase, layers, vacuum, supercell=(1, 1)):
+        """One slab: its Point."""
+        return self.points([self.calc(phase, layers, vacuum, supercell)])[0]
+
+    def sweep(self, phase, parameter, fixed, start, supercell=(1, 1)):
+        """A convergence sweep of `parameter` ("layers" or "vacuum") from `start`,
+        the other one `fixed`, with the step and nstep of the input. Returns
+        (points, index of the chosen one). The rule: convergence.converged_index
+        on the energy per surface atom (meV), tolerance config.Config.sigma_tol."""
+        config = self.config
+        sweep = replace(config.layers if parameter == "layers" else config.vacuum, start=start)
+        n_initial = n = sweep.nstep + 1
+        while True:
+            values = [sweep.value(i) for i in range(n)]
+            if parameter == "layers":
+                calcs = [self.calc(phase, v, fixed, supercell) for v in values]
+            else:
+                calcs = [self.calc(phase, fixed, v, supercell) for v in values]
+            points = self.points(calcs)
+            index = converged_index([[p.per_atom for p in points]], [config.sigma_tol])
+            action, detail = next_step(index, n, n_initial, config.max_extra)
+            if action == "done":
+                return points, detail
+            if action == "failed":
+                raise Failed(f"{phase}: {parameter} {detail}")
+            n += 1
+
+    def lost(self, a, b):
+        """Two slabs differ by more than the tolerance (meV per surface atom)."""
+        return abs(a.per_atom - b.per_atom) > self.config.sigma_tol
+
+    # ------------------------------------------------------------------- the walk
+
+    def walk(self):
+        """The whole sequence (module docstring); returns a Result."""
+        config = self.config
+        pressure = self.bulk()
+
+        # 1-2. layers at V_ref, then vacuum at N*
+        layer_vacuum = config.vacuum.middle
+        layer_points, i = self.sweep("1_layers", "layers", layer_vacuum, config.layers.start)
+        n_star, n_max = layer_points[i].layers, layer_points[-1].layers
+        vacuum_points, j = self.sweep("2_vacuum", "vacuum", n_star, config.vacuum.start)
+        v_star, v_max = vacuum_points[j].vacuum, vacuum_points[-1].vacuum
+
+        # 3. recheck: the most converged number of layers at the chosen vacuum
+        for passes in range(1, MAX_PASSES + 1):
+            check = self.point(f"3_check_p{passes}", n_max, v_star)
+            final = self.point(f"3_check_p{passes}", n_star, v_star)
+            if not self.lost(check, final):
+                break
+            layer_vacuum = v_star
+            layer_points, i = self.sweep(f"3_check_p{passes}", "layers", v_star, n_star)
+            n_star, n_max = layer_points[i].layers, layer_points[-1].layers
+            vacuum_points, j = self.sweep(f"3_vacuum_p{passes}", "vacuum", n_star,
+                                          config.vacuum.start)
+            v_star, v_max = vacuum_points[j].vacuum, vacuum_points[-1].vacuum
+        else:
+            raise Failed(f"convergence in the layers lost at every recheck ({MAX_PASSES} passes)")
+        converged = layer_points[i:]
+        slab_fit = fit([p.n_atoms for p in converged], [p.energy for p in converged],
+                       self.area)
+
+        # 4-5. the supercell
+        supercell = tuple(config.surface.supercell)
+        super_final = delta = super_n = super_v = None
+        reconstruction, super_passes = False, 0
+        if supercell != (1, 1):
+            super_n, super_v = n_star, v_star
+            super_final = self.point("4_super", super_n, super_v, supercell)
+            delta = super_final.per_atom - final.per_atom
+            reconstruction = delta < -config.sigma_tol
+            if reconstruction:
+                super_n_max, super_v_max = n_max, v_max
+                for super_passes in range(1, MAX_PASSES + 1):
+                    phase = f"5_super_check_p{super_passes}"
+                    more_layers = self.point(phase, super_n_max, super_v, supercell)
+                    more_vacuum = self.point(phase, super_n, super_v_max, supercell)
+                    layers_lost = self.lost(more_layers, super_final)
+                    vacuum_lost = self.lost(more_vacuum, super_final)
+                    if not (layers_lost or vacuum_lost):
+                        break
+                    if layers_lost:
+                        points, k = self.sweep(phase, "layers", super_v, super_n, supercell)
+                        super_n, super_n_max = points[k].layers, points[-1].layers
+                    if vacuum_lost:
+                        points, k = self.sweep(phase, "vacuum", super_n, super_v, supercell)
+                        super_v, super_v_max = points[k].vacuum, points[-1].vacuum
+                    super_final = self.point(phase, super_n, super_v, supercell)
+                else:
+                    raise Failed(f"convergence lost in the supercell at every check "
+                                 f"({MAX_PASSES} passes)")
+
+        return Result(
+            eps_bulk=self.eps, bulk_pressure=pressure, bulk_grid=self.bulk_grid,
+            bulk_nosym=self.bulk_nosym, grid=self.grid, grid_super=self.grid_super,
+            area=self.area, layer_points=tuple(layer_points), layer_vacuum=layer_vacuum,
+            vacuum_points=tuple(vacuum_points), layers=n_star, vacuum=v_star,
+            layers_max=n_max, vacuum_max=v_max, final=final, check=check, fit=slab_fit,
+            passes=passes, super_final=super_final, super_delta=delta,
+            reconstruction=reconstruction, super_layers=super_n, super_vacuum=super_v,
+            super_passes=super_passes)
+
+
+def advance(config, log, states, run=subprocess.run):
+    """One beat for one run: replay its sequence and act. Returns
+    ("running", None), ("failed", why) or ("done", Result); on failed / done
+    the run event (FAILED <why> / DONE) is written in the log. Planned: the
+    results file before DONE (output.py, step 5), the daemon calls this (step 4)."""
+    replay = Replay(config, log, states, run)
+    try:
+        result = replay.walk()
+    except Wait:
+        return "running", None
+    except Failed as failure:
+        log.run_event(config, f"FAILED {failure}")
+        return "failed", str(failure)
+    log.run_event(config, "DONE")
+    return "done", result

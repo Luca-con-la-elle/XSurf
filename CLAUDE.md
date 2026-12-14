@@ -25,8 +25,8 @@ its modules copied and adapted (do not import from XBulk, do not change XBulk fr
 - Every new module comes with pytest tests. Tell me when a stage is complete so I can commit.
 
 ## Where we are
-- 2026-12-15: steps 0-1 committed; step 2 written (slurm, log copied from XBulk; 238 tests),
-  awaiting the user's commit. Next: step 3 (parser, convergence, surface, workflow, fake cluster).
+- 2026-12-15: steps 0-2 committed; step 3 written (parser, convergence, surface, workflow, fake
+  cluster in tests/conftest.py; 269 tests), awaiting the user's commit. Next: step 4 (daemon, cli).
 - The global log is ~/.xsurf/xsurf.log ($XSURF_HOME in the tests); job script variable $XSURF_NAME.
 
 ## Principles (the user's, as in XBulk; do not add what XBulk removed)
