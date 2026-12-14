@@ -155,7 +155,11 @@ bulk (≈ 0 if the lattice parameter is the equilibrium one of these settings) i
    (`Au_Interface/slab_layers_vacuum_conv/layers_convergence.dat`).
 4. daemon + cli (copied, + show).
 5. output + README.md (user guide).
-Then the test cluster: Au(111) 1x1, small, to DONE; then 2x2 rattled.
+Then the cluster (leonardo): procedure and inputs in `TESI/prove_XSurf/` (README.md there):
+test 1 `Au_111_smoke.yaml` (50 Ry, k 12, tolerance 15: the machinery, then 2x2 with the same
+prefix: only `4_super` is computed), test 2 `Au_111.yaml` (80 Ry, k 20 from XBulk's
+`prove_XBulk/Au_fcc_smoke`, tolerance 5: the physics; slab grid 19x19x1, oriented bulk 19x19x20
+with nosym). Then the error-handling phase, as XBulk.
 
 ## 8. Open points for the discussion of step 0
 
