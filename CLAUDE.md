@@ -1,0 +1,56 @@
+# XSurf
+
+Surface convergence with Quantum ESPRESSO: a slab (hkl) from the bulk of XBulk, convergence of the
+number of layers and of the vacuum (every point a relax), surface energy (direct, Boettger, fit),
+relaxation analysis, optional NxM supercell for reconstructions; jobs on a SLURM cluster.
+Design and decisions in @PLAN.md (read it before proposing anything and keep consistent with it);
+the physics in docs/slab_generation.md and docs/surface_energy.md.
+Companion of XBulk (/home/luca/projects/TESI/XBulk, branch `slim`): same spirit and architecture,
+its modules copied and adapted (do not import from XBulk, do not change XBulk from here).
+
+## How we work
+- Claude writes the code, one module (or one function) at a time, as proposed in PLAN.md.
+- For each piece of code, briefly explain the non-obvious syntax and library functions used,
+  and the design choices (with alternatives when relevant).
+- I review the diffs and may modify the code myself: before editing a file, re-read it
+  and keep my changes.
+- When I select code and ask for feedback: check correctness, physics/units, edge cases,
+  and how the piece fits into the overall plan; suggest the next step.
+- Physics derivations: step by step, never skip passages.
+- Explanations in Italian; code, comments and docstrings in English.
+- Every file (code, tests, example YAML) must have detailed comments: what each part does, how it works
+  and why. For each function, also say which other functions or modules use its result
+  (write "planned" if that code does not exist yet). Keep these references up to date.
+  When a module, file or behaviour changes, update README.md, PLAN.md, docs/ and the template.
+- Every new module comes with pytest tests. Tell me when a stage is complete so I can commit.
+
+## Where we are
+- 2026-12-14: step 0 (PLAN.md, docs/) closed; step 1 written (config, slab, qe_input, cli show,
+  template, example; 217 tests), awaiting the user's commit. Next: step 2 (slurm + log, copied).
+
+## Principles (the user's, as in XBulk; do not add what XBulk removed)
+- No checks of the input beyond "everything needed is there" and the k-grid symmetry. The checks of
+  the generated slab (slab.check_slab) are not input checks: a failure is a bug of XSurf.
+- `cluster:` is the whole job script; XSurf adds 2 lines ($XSURF_NAME) and sbatch options.
+- Only outputs: `<run>/<prefix>_results.txt` and the global log `~/.xsurf/xsurf.log`.
+- SLURM states from `squeue` only (never sacct). No state file, no locks, no mails, no retries yet.
+- Slab: ASE + spglib, NO pymatgen (user, 2026-12-14); planes counted by XSurf; 2D cell
+  Gauss-reduced, γ in 90°-120° (120° for hexagonal nets, the user's convention); symmetric slab,
+  every atom free.
+
+## Conventions
+- Python >= 3.10; numpy, scipy, pyyaml, ase, spglib, pytest.
+- Internal units: Angstrom and eV; ecutwfc, ecutrho, degauss in Ry; σ in meV/Å² (and J/m² in output).
+- Miller indices on the conventional cell of `structure` (XBulk's lattice.py); hex also 4 indices.
+- Cells: `ibrav = 0` + `CELL_PARAMETERS angstrom`; slab c perpendicular to the surface.
+- K-points `[n1, n2, 1]` for slabs, from the k-spacing of the user's bulk grid, no shift.
+- pw.x's outdir `<outdir>/<prefix>/<phase>/<name>/`, never removed by XSurf.
+
+## Cluster
+- leonardo (CINECA), as XBulk. Never run pw.x or any heavy computation on the login node.
+
+## Commands
+- Install: `./install.sh [python]` (venv, command `XSurf` in ~/.local/bin). By hand:
+  `python -m venv .venv && .venv/bin/pip install -e ".[dev]"`.
+- Tests: `pytest` (from the XSurf folder).
+- `XSurf show file.yaml [--layers N] [--vacuum V] [--xyz slab.xyz]`: the slab, without submitting.

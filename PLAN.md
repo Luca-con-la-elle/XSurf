@@ -1,0 +1,156 @@
+# XSurf — design and decisions
+
+XSurf finds the converged slab of a surface (hkl) of a crystal with Quantum ESPRESSO (`pw.x`) on a
+SLURM cluster: number of layers, then vacuum, every point a relax, the surface energy σ from each.
+It is the companion of XBulk (/home/luca/projects/TESI/XBulk, branch `slim`): the bulk is converged
+there, and its lattice, ecutwfc, dual and k-point grid are the input here.
+Details: [docs/slab_generation.md](docs/slab_generation.md) (the slab from the Miller indices),
+[docs/surface_energy.md](docs/surface_energy.md) (σ, the fit, the relaxation analysis).
+
+Status (2026-12-14): step 0 closed; step 1 written (config, slab, qe_input, cli show,
+template, input_short, example, 217 tests), awaiting the user's commit.
+
+---
+
+## 1. Principles (the user's decisions of 2026-12-14)
+
+- **The same spirit and architecture as XBulk** (its PLAN.md, section 1): YAML input, no checks of
+  the input beyond "everything needed is there" and the k-grid symmetry; `cluster:` is the whole job
+  script; job arrays; no state file: the daemon replays the sequence from the files at every beat;
+  pw.x's files in the user's `outdir`, never removed; only outputs `<prefix>_results.txt` and the
+  global log; SLURM states from squeue only; failures stop the run, `XSurf run` resubmits (at most
+  1 + max_extra times per calculation).
+- **A separate repository**, XBulk's modules **copied** and adapted (XBulk stays untouched while it is
+  tested on the cluster); its own daemon and log in `~/.xsurf/`; command `XSurf`.
+- **The slab is built with ASE + spglib**, no pymatgen (user, 2026-12-14, after the tests of
+  docs/slab_generation.md, section 4: pymatgen gives the primitive cell only with
+  `max_normal_search`, with unreduced vectors, and its layers are not planes). In-plane lattice from
+  the extended-Euclid algorithm of ASE on the primitive cell; Gauss reduction, γ in 90°-120° (120°
+  for hexagonal nets); planes, stacking (over the stacking period), terminations and layers by
+  XSurf; face-exchange symmetry from spglib; **the result checked** independently
+  (docs/slab_generation.md, sections 5-8).
+- **The 1x1 cell is primitive** (fcc(111): one atom per plane); a supercell only when asked for.
+- **Symmetric slab, every atom free** in the relaxes.
+- **Supercell (e.g. 2x2) to look for reconstructions**: a final relax of the converged slab with the
+  atoms rattled; the convergence in layers and vacuum must hold in the supercell too, guaranteed or
+  done again there (section 2).
+- The relaxes of the vacuum sweep start from the relaxed slab of the layer sweep.
+- **Convergence**: on σ only (the work function maybe later), with XBulk's rule (3 later points).
+  Tolerance per surface atom (the user's proposal, 2026-12-14): spread of σ·A/n_layer, the surface
+  energy of one face per atom of a layer, below `sigma_meV_atom` (meV/atom, as XBulk's tolerance;
+  invariant under a supercell). Default **5 meV/atom** (user, 2026-12-14): the old Au(111) data
+  oscillate by ±3 meV/atom up to 18 layers and converge at N* = 14 with it (docs/surface_energy.md, section 6).
+- No dipole correction by default (symmetric slabs); a note for polar or asymmetric slabs.
+
+## 2. The sequence (`workflow.py`, planned)
+
+| step | folder | calculations |
+|---|---|---|
+| 0 | `0_bulk` | scf of the oriented bulk cell (u, v, w): ε_bulk per atom, pressure |
+| 1 | `1_layers` | relax for N = start + i·step layers, at the vacuum V_ref = the middle of the initial vacuum sweep (user, 2026-12-14) |
+| 2 | `2_vacuum` | relax at N*, vacuum = start + i·step, each from the relaxed (N*, V_ref) recentred |
+| 3 | `3_check_pN` | recheck: (N_max, V*) against (N*, V*); lost → layer sweep again at V*, then 2-3 again (at most 3 passes) |
+| 4 | `4_super` | only with a supercell: NxM from the relaxed 1x1, the 2 outer layers of each face rattled symmetrically, relax at (N*, V*) |
+| 5 | `5_super_check_pN` | only if σ(NxM) < σ(1x1) − tol (a reconstruction): relaxes in the NxM at (N_max, V*) and (N*, V_max), compared with (N*, V*); a lost parameter is swept again in the NxM |
+
+- Each sweep: σ_relaxed of each point (docs/surface_energy.md, (2)) with XBulk's convergence rule.
+  `convergence.converged_index` is generalized to a list of (values, tolerance).
+- **Why the supercell needs no new sweep without a reconstruction**: the in-plane k-grid of the 1x1
+  is rounded up to a multiple of (s1, s2), so the NxM samples exactly the same k-points folded back
+  (docs/slab_generation.md, section 11). An unreconstructed surface is then the same system in the
+  two cells: same σ, same convergence. A lower σ means the surface reconstructed, and the
+  recheck of step 5 tells whether the convergence still holds. σ(NxM) > σ(1x1) + tol should not
+  happen (the relax starts from the relaxed 1x1), so it goes in the results as a warning.
+- **K-points**: Δk = min_i |b_i|/N_i of the bulk grid (the user's, on the primitive cell);
+  slab N_1,2 = ceil(|b_1,2^slab|/Δk), rounded up to multiples of (s1, s2), N_3 = 1; oriented bulk with
+  the same N_1,2 and N_3 = ceil(|b_3|/Δk). Symmetry checked by `kpoints.check_grid` (from XBulk);
+  the oriented bulk keeps the cubic symmetries that mix w with u, v, so when its grid breaks them it
+  is computed with `nosym` (docs/surface_energy.md, section 2).
+- **Relax**: every atom free, fixed cell. The first scf energy of each relax is the unrelaxed slab:
+  σ_unrelaxed and the relaxation energy come for free.
+
+## 3. Input (as XBulk's; template + input_short, planned)
+
+```yaml
+prefix:
+structure:                     # the SAME section as XBulk: paste XBulk's result
+  bravais: fcc
+  a: 4.1466
+  positions_crystal: [[Au, 0, 0, 0]]
+pseudo_dir: / pseudos: / dual: / spin: / starting_magnetization:    # as XBulk
+ecutwfc: 100                   # Ry, converged on the bulk
+kpoints: [16, 16, 16]          # the bulk grid, on the primitive cell of `structure`
+surface:
+  miller: [1, 1, 1]            # on the CONVENTIONAL cell; hex also [h, k, i, l]
+  termination: 0               # plane index (XSurf show lists them)
+  supercell: [1, 1]            # e.g. [2, 2]: final rattled relax (steps 4-5)
+  rattle: 0.05                 # Angstrom, supercell only, fixed seed
+  rattle_layers: 2             # outer layers per face (at most N // 2), same displacements on both faces
+convergence:
+  layers: {start: 3, step: 1, nstep: 5}     # start >= 1 (AAA or ABAB stackings)
+  vacuum: {start: 8, step: 2, nstep: 4}       # Angstrom
+  sigma_meV_atom: 5.0          # sigma*A per surface atom, meV/atom
+  max_extra: 10
+bulk_modulus_GPa:              # optional: only for a note, Δa/a = −P/(3B) from the oriented bulk
+thresholds: / qe: / run_dir: / outdir: / cluster:              # as XBulk
+```
+
+The bulk modulus is not needed for σ. It is optional, and it only turns the pressure of the oriented
+bulk (≈ 0 if the lattice parameter is the equilibrium one of these settings) into an error on a.
+
+## 4. Outputs
+
+`<run>/<prefix>_results.txt` (and the global log `~/.xsurf/xsurf.log`):
+- the slab: u, v, the checks, planes and stacking, termination, symmetric / polar notes;
+- σ(N): direct (relaxed), unrelaxed, Boettger, relaxation energy; σ(V); the fit
+  (σ_fit vs σ(N*), ε_fit vs ε_bulk); N*, V*, k-grids; σ in meV/Å² and J/m²;
+- the final 1x1 slab (and the NxM one): `CELL_PARAMETERS angstrom` + `ATOMIC_POSITIONS`, ready for pw.x;
+- the relaxation analysis (docs/surface_energy.md, section 8): per plane Δz, d_ij, Δd_ij %, rumpling,
+  lateral displacement, top/bottom asymmetry; Δd12 and Δd23 against N;
+- notes: UPF / dual (as XBulk), pressure of the oriented bulk (and Δa/a with B).
+
+## 5. Modules (planned)
+
+| module | origin | does |
+|---|---|---|
+| `slurm.py`, `log.py`, `daemon.py` | XBulk, renamed (`$XSURF_NAME`, jobs `XS_`, `~/.xsurf/`) | job arrays, squeue, the global log, the daemon |
+| `cli.py` | XBulk + `show` | `XSurf run / stop / status / daemon / show` |
+| `lattice.py`, `kpoints.py` | XBulk | conventional and primitive cells, k-grid symmetry |
+| `parser.py` | XBulk + first scf energy | pw.x output |
+| `qe_input.py` | XBulk, scf + relax only | pw.x input |
+| `convergence.py` | XBulk, generalized | the convergence rule |
+| `config.py` | new (XBulk's helpers) | YAML → Config |
+| `slab.py` | new | Miller → primitive indices → extended Euclid → Gauss → planes, stacking, terminations → N layers + vacuum; oriented bulk; supercell; symmetric rattle (orbits of the face exchange); k-grids; `check_slab`; `report` |
+| `surface.py` | new, pure functions | σ direct, Boettger, fit; relaxation analysis |
+| `workflow.py` | new on XBulk's `Replay` | the steps of section 2 |
+| `output.py` | new on XBulk's | the results file |
+
+`pyproject.toml`: numpy, scipy, pyyaml, ase (3.29-3.30), spglib (2.x), pytest.
+
+## 6. Known limits
+
+- A relax finds only displacive reconstructions commensurate with the NxM cell. Those that add or
+  remove atoms (Au(110) missing-row, the Au(111) herringbone) are out of reach.
+- Non-stoichiometric slabs and chemical potentials (compounds with different terminations): out of
+  scope. An asymmetric stoichiometric slab gives the average σ of its two faces (a note).
+- Polar slabs: only a note; the dipole correction is the user's, in `qe`.
+- ecutwfc and k-density are taken from the bulk, not converged again for the slab (a later option).
+
+## 7. Steps (the user commits each one)
+
+0. These documents (PLAN.md, docs/slab_generation.md, docs/surface_energy.md, CLAUDE.md): discussion.
+1. Input: config, slab (+ checks, planes, `XSurf show`), qe_input, template, input_short,
+   `examples/Au_111.yaml`; tests of the geometry (docs/slab_generation.md, section 8 table).
+2. slurm + log (copied).
+3. convergence + surface + workflow + fake cluster (fake pw.x: E(N) = N ε + 2Aσ + c e^(−N/λ), and a
+   fake reconstruction in the 2x2 that triggers step 5); tests of σ on the real Au data
+   (`Au_Interface/slab_layers_vacuum_conv/layers_convergence.dat`).
+4. daemon + cli (copied, + show).
+5. output + README.md (user guide).
+Then the test cluster: Au(111) 1x1, small, to DONE; then 2x2 rattled.
+
+## 8. Open points for the discussion of step 0
+
+Decided 2026-12-14: V_ref = middle of the vacuum range; layers from 1 (AAA, ABAB stackings);
+rattle on the 2 outer layers per face, symmetric on the two faces; convergence on σ only (work function maybe later); tolerance per surface atom, default 5 meV/atom.
+Nothing open: step 0 closed, next step 1.

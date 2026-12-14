@@ -1,0 +1,151 @@
+# Surface energy from slab calculations
+
+This note derives the formulas XSurf uses (`surface.py`, planned) to get the surface energy σ from
+the relaxed slabs, and defines the quantities of the relaxation analysis. Units: σ in meV/Å² and J/m².
+
+---
+
+## 1. The slab energy
+
+A symmetric slab with N layers (docs/slab_generation.md, section 9) holds N_at atoms and has two
+equal faces of area A each (A = |u × v|). Its total energy is the bulk energy of its atoms plus the
+cost of the two surfaces:
+
+    E_slab(N) = N_at ε_bulk + 2 A σ + δ(N)                                   (1)
+
+- ε_bulk: bulk energy per atom (per formula unit for a compound, with N_at counted in formula units);
+- σ: the energy per unit area to create one surface;
+- δ(N): the interaction between the two faces through the slab (quantum size effects, overlap of
+  the surface relaxations). It goes to zero as N grows, so the convergence in N is the convergence
+  of δ.
+
+Solving (1) for σ, with δ neglected, gives the **direct formula**:
+
+    σ(N) = [E_slab(N) − N_at ε_bulk] / (2A).                                 (2)
+
+σ(N) differs from σ by δ(N)/(2A), and the convergence in N is that difference.
+
+## 2. Why ε_bulk must come from an oriented bulk cell
+
+Formula (2) subtracts two large numbers (Au: E_slab ~ −4000 eV × N) to get a small one
+(2Aσ ~ 1 eV). Every error of ε_bulk is multiplied by N_at. Suppose ε_bulk is off by Δε from the
+value ε' that the slab calculation itself "contains" (another k-point sampling, another cell shape,
+another FFT grid). Then
+
+    σ(N) = σ + δ(N)/(2A) + N_at (ε' − ε_bulk)/(2A) = σ + δ/(2A) + N_at Δε/(2A),
+
+so σ(N) **grows linearly with N** and never converges (Boettger, 1994). Numbers for Au(111), 1 atom
+per layer, A = 7.21 Å²: Δε = 1 meV/atom gives 1/(2 × 7.21) = 0.069 meV/Å² per layer, i.e.
+1 meV/Å² (the tolerance) after 14-15 layers.
+
+XSurf removes the cause: ε_bulk comes from an scf of the **oriented bulk cell** (u, v, w)
+(docs/slab_generation.md, section 5). It has the same in-plane vectors as the slab, the same in-plane
+k-grid, the same ecutwfc and dual, and along w the k-point density of the bulk. The k-point error
+in the plane is then the same in the two calculations and cancels in (2).
+The cell (u, v, w) is a primitive cell of the bulk lattice, so it keeps all its symmetries, and
+for a cubic crystal they mix w with u and v: the grid (n1, n2, n3) with n3 ≠ n1 breaks them
+(fcc(100): (14, 14, 19)). XSurf does not change the in-plane numbers, which would spoil the
+cancellation; it computes the oriented bulk with `nosym = .true.` instead (`slab.kpoint_grids`):
+pw.x then uses the whole grid without symmetrizing it, which is right for any grid. It costs more
+k-points, on a cell of one primitive cell. This is what the user's
+SLAB_Au_111 notebook did, with E_bulk_hex / 3 from the hexagonal cell.
+
+## 3. Boettger's formula (no extra calculation)
+
+From (1), two slabs that differ by one layer (ΔN_at atoms) give
+
+    ε(N) = [E_slab(N) − E_slab(N−1)] / ΔN_at                                 (3)
+
+an estimate of ε_bulk from the slabs themselves. Put into (2):
+
+    σ_B(N) = [E_slab(N) − N_at ε(N)] / (2A).                                 (4)
+
+It has no linear drift, because ε is the one "contained" in the slabs. But it is noisy: an error η
+in E_slab enters (4) multiplied by about N, since ε is a difference of two energies. XSurf reports
+it as a comparison; it costs nothing.
+
+## 4. The fit (Fiorentini–Methfessel)
+
+For N large enough δ(N) ≈ 0, and (1) is a straight line in N_at with slope ε and intercept 2Aσ.
+A least-squares fit on the points from N* (the converged one) to N_max gives both
+(Fiorentini & Methfessel, 1996). With x_i = N_at,i, y_i = E_slab,i, n points:
+
+    ε_fit  = Σ (x_i − x̄)(y_i − ȳ) / Σ (x_i − x̄)²
+    2A σ_fit = ȳ − ε_fit x̄,     σ_fit = (ȳ − ε_fit x̄) / (2A)
+
+(x̄, ȳ are the means). Like (3), it does not depend on ε_bulk; unlike (3), it averages over all the
+converged points. The covariance gives the errors of ε_fit and σ_fit.
+
+XSurf compares, with the tolerance, as it compares the fit of XBulk (a comparison, not a judgement):
+- σ_fit with σ(N*), the direct value: the difference is the residual drift plus the noise;
+- ε_fit with ε_bulk of the oriented bulk, in meV/atom: a large difference means the slab and the
+  bulk are not consistent (k-points along z, ecut, smearing), and it predicts the drift of (2).
+
+## 5. Relaxed and unrelaxed surface energy
+
+Every point of the sweeps is a relax with all the atoms free (a symmetric slab: both faces relax
+the same way):
+
+- σ_relaxed(N) = (2) with the final energy of the relax: this is the σ used for the convergence;
+- σ_unrelaxed(N) = (2) with the energy of the **first scf** of the relax, which is the slab with the
+  bulk positions: free, no extra calculation;
+- relaxation energy per face and per area: (E_first − E_final) / (2A) = σ_unrelaxed − σ_relaxed ≥ 0.
+
+## 6. Convergence in N and in vacuum
+
+- The rule of XBulk (convergence.py): a point is converged when at least 3 later points have been
+  computed and the point and all the later ones agree, i.e. the spread of σ_relaxed is below the
+  tolerance. The first converged point is chosen; points are added with the same step, at most
+  `max_extra`.
+- Tolerance per surface atom (user, 2026-12-14): the quantity compared is σ·A/n_layer, the energy
+  of one face per atom of a layer (n_layer = atoms in one layer of the cell), in meV/atom like XBulk's
+  tolerance `energy_meV_atom`. It does not change with a supercell (A and n_layer both scale by
+  s1·s2). In σ it means tol_σ = tol × n_layer/A: for Au, 1 meV/atom is 0.139 meV/Å² on (111)
+  (7.21 Å²/atom), 0.120 on (100), 0.085 on (110). Open faces get a tighter tolerance on σ, the same
+  one per atom.
+- **The old Au(111) data** (`Au_Interface/slab_layers_vacuum_conv/layers_convergence.dat`, 3-18
+  layers, ε from the hex cell, A = 7.508 Å²): σ·A oscillates with N (quantum size effects, even/odd)
+  between 334 and 351 meV/atom at N = 3-8 and still between 339 and 346 at N = 11-18. With XBulk's
+  rule: 1 meV/atom never converges; 5 meV/atom → N* = 14; 7.5 meV/atom (= 1 meV/Å²) → N* = 9.
+  The fit is steadier: σ_fit = 45.13 / 45.72 / 46.02 meV/Å² from N ≥ 6 / 9 / 12, slope − ε_bulk =
+  +0.54 / −0.06 / −0.32 meV/atom. Boettger's ε(N) − ε_bulk oscillates by ±30 meV/atom at small N
+  and ±3-6 at N = 13-18 (the noise of section 3). Default chosen: **5 meV/atom** (user, 2026-12-14).
+- Layers first, from N = 1 if the user asks (AAA or ABAB stackings), at the vacuum in the middle of
+  the initial vacuum sweep (V_ref, user 2026-12-14); then the vacuum at N*, every relax
+  starting from the relaxed slab at (N*, V_ref), recentred in the new cell; then the recheck
+  (N_max, V*) against (N*, V*) (PLAN.md, section 3).
+
+## 7. Units
+
+    1 eV/Å² = 1.602176634e-19 J / 1e-20 m² = 16.02176634 J/m²
+    1 meV/Å² = 0.01602176634 J/m²
+    1 Ry = 13.605693123 eV (ASE's value)
+
+## 8. The relaxation analysis
+
+On the final relaxed slab (and on each point of the layer sweep, for Δd12 and Δd23 against N).
+Planes as in docs/slab_generation.md, section 8, numbered from the top face (1) towards the centre.
+
+- **Height** of plane i: z_i = mean of the heights of its atoms (along n).
+- **Ideal positions**: the bulk positions of the same atoms, the unrelaxed slab. The two slabs are
+  aligned so that their centres coincide: the mid-point of the slab is fixed by its symmetry and does
+  not move in a relax.
+- **Displacement** of plane i: Δz_i = z_i,relaxed − z_i,ideal (Å; positive = outwards for the top face,
+  with the sign reversed for the bottom one, so that the two faces can be compared).
+- **Interlayer spacing**: d_ij = z_i − z_j (j = i + 1) and its relative change
+  Δd_ij = (d_ij − d_0)/d_0 × 100 %, with d_0 the bulk spacing between the same two planes. This is the
+  number LEED experiments and papers give (e.g. Δd12 for Au(111)).
+- **Rumpling** of a plane with more species: z̄(species 1) − z̄(species 2) in that plane.
+- **Lateral displacement**: the largest |Δr_∥| of the atoms of each plane, after removing a rigid
+  in-plane translation of the whole slab. In the NxM supercell it shows a reconstruction.
+- **Top/bottom asymmetry** (as in the SLAB_Au_111 notebook): mean over k of
+  |d_k,top − d_k,bottom| / d_k,top, with d_k the k-th spacing from each face; it should be ~0 for a
+  symmetric slab relaxed well, and a large value means the relax is not converged.
+
+## 9. References
+
+- J. C. Boettger, *Nonconvergence of surface energies obtained from thin-film calculations*,
+  Phys. Rev. B 49, 16798 (1994).
+- V. Fiorentini, M. Methfessel, *Extracting convergent surface energies from slab calculations*,
+  J. Phys.: Condens. Matter 8, 6525 (1996).
+- R. Tran et al., *Surface energies of elemental crystals*, Sci. Data 3, 160080 (2016).
