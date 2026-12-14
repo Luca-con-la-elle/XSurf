@@ -1,0 +1,135 @@
+"""The global log of XSurf: ~/.xsurf/xsurf.log, one file for every run.
+
+Copied from XBulk (log.py, 2026-12-15) with the names changed (~/.xsurf,
+$XSURF_HOME). XSurf has its own log and daemon: XBulk and XSurf runs never mix.
+
+It is the only file XSurf keeps besides the runs' own folders (decision of
+2026-12-12): no state file. One line per event:
+
+    2026-12-15 10:00:00 | Au | Au | Au.upf | 1_layers | Au_111_t0_N_3_vac_12_1x1_k_16_16_1_relax | SUBMIT 1000_0
+    time                | prefix | elements | pseudopotentials | phase | point | event
+
+- run events have phase and point "-": "RUN START <yaml>", "DONE <results file>", "FAILED <why>",
+  "STOP"; the latest one says whether the run is active (active_runs: the
+  daemon's list of runs, planned);
+- calculation events: "SUBMIT <job>_<task>", "RUNNING", "OK", "FAILED <why>";
+  the phase is the folder of the calculation (planned: workflow.py), the point its name;
+- "ERROR <why>": a run that cannot be advanced (e.g. its YAML cannot be read),
+  written once by the daemon; the run stays active and is tried at every beat;
+- messages of the daemon itself (Log.note): prefix "-", phase "daemon".
+
+What the workflow reads back (planned, as XBulk's Replay.group): the last SUBMIT of a
+calculation (its job, to ask squeue), whether it came before the last RUN
+START (a failed calculation of an earlier start is submitted again), and the
+last event (so that OK, RUNNING and FAILED are written once, not at every
+beat). Everything else is read from the files of the calculations.
+
+Fields never contain "|": prefixes, names and phases are XSurf's own; the
+text of an event has its "|" replaced.
+"""
+
+import os
+import time
+from pathlib import Path
+
+SEPARATOR = " | "
+NO_POINT = "-"                  # phase and point of the run events
+
+
+class _NoRun:
+    """Stands for a config in Log.note: no prefix, no elements."""
+    prefix = NO_POINT
+    elements = ()
+    pseudos = {}
+
+
+_NO_RUN = _NoRun()
+
+
+def default_path():
+    """~/.xsurf/xsurf.log, or $XSURF_HOME/xsurf.log (the tests set XSURF_HOME)."""
+    return Path(os.environ.get("XSURF_HOME") or Path.home() / ".xsurf") / "xsurf.log"
+
+
+class Log:
+    """The log, read once when made (the daemon makes one per beat) and kept
+    in memory together with what this process writes. Planned users:
+    workflow.py, daemon.py and cli.py (steps 3-4)."""
+
+    def __init__(self, path=None):
+        self.path = Path(path) if path else default_path()
+        self.entries = []                  # (prefix, phase, point, event), in order
+        if self.path.exists():
+            for line in self.path.read_text(errors="replace").splitlines():
+                fields = line.split(SEPARATOR)
+                if len(fields) == 7:
+                    self.entries.append((fields[1], fields[4], fields[5], fields[6]))
+
+    def write(self, config, phase, point, event):
+        """Append one line: config gives prefix, elements and pseudopotentials."""
+        event = event.replace("|", "/").replace("\n", " ")
+        pseudos = ",".join(config.pseudos[e] for e in config.elements)
+        fields = [time.strftime("%Y-%m-%d %H:%M:%S"), config.prefix, ",".join(config.elements),
+                  pseudos, phase, point, event]
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with self.path.open("a") as file:
+            file.write(SEPARATOR.join(fields) + "\n")
+        self.entries.append((config.prefix, phase, point, event))
+
+    def note(self, text):
+        """A message of the daemon itself, of no run (e.g. squeue failed):
+        prefix, elements and pseudopotentials "-", phase "daemon". Planned: used by daemon.py."""
+        self.write(_NO_RUN, "daemon", NO_POINT, text)
+
+    def run_event(self, config, event):
+        """A run event: "RUN START <yaml>", "DONE <results file>", "FAILED <why>", "STOP"."""
+        self.write(config, NO_POINT, NO_POINT, event)
+
+    # ------------------------------------------------------------- reading
+
+    def _last(self, prefix, phase, point, start=""):
+        """(index, event) of the last entry of (prefix, phase, point) whose
+        event starts with `start`, or (-1, None)."""
+        for i in range(len(self.entries) - 1, -1, -1):
+            p, ph, pt, event = self.entries[i]
+            if p == prefix and ph == phase and pt == point and event.startswith(start):
+                return i, event
+        return -1, None
+
+    def last_event(self, prefix, phase, point):
+        """The last event of a calculation, or None."""
+        return self._last(prefix, phase, point)[1]
+
+    def last_start(self, prefix):
+        """Index of the last "RUN START" of the run (-1: never started)."""
+        return self._last(prefix, NO_POINT, NO_POINT, "RUN START")[0]
+
+    def last_submit(self, prefix, phase, point):
+        """(index, job id, task) of the last SUBMIT of a calculation, or None."""
+        i, event = self._last(prefix, phase, point, "SUBMIT ")
+        if event is None:
+            return None
+        job, _, task = event.split()[1].partition("_")
+        return i, job, int(task)
+
+    def submissions(self, prefix, phase, point):
+        """How many times a calculation has been submitted (SUBMIT lines).
+        Planned: used by the workflow, at most 1 + max_extra (as XBulk)."""
+        return sum(1 for p, ph, pt, event in self.entries
+                   if p == prefix and ph == phase and pt == point and event.startswith("SUBMIT "))
+
+    def active_runs(self):
+        """{prefix: yaml path} of the runs whose last run event is RUN START."""
+        runs = {}
+        for prefix, phase, point, event in self.entries:
+            if phase == NO_POINT and point == NO_POINT:
+                if event.startswith("RUN START "):
+                    runs[prefix] = event[len("RUN START "):]
+                elif event.split()[0] in ("DONE", "FAILED", "STOP"):
+                    runs.pop(prefix, None)
+        return runs
+
+    def submitted_jobs(self, prefix):
+        """Every job id the run has submitted (for "XSurf stop": scancel)."""
+        return sorted({event.split()[1].split("_")[0] for p, _, _, event in self.entries
+                       if p == prefix and event.startswith("SUBMIT ")})

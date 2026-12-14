@@ -10,8 +10,10 @@ How the modules work together (PLAN.md; docs/ for the physics).
       -> structure.py   build_atoms: the bulk primitive cell (lattice.py) + atoms
       -> kpoints.py     check_grid: a grid respects the lattice symmetry
     qe_input.py     pw_input: the pw.x input text (ASE), calculation_name
+    slurm.py        job.sh, sbatch of job arrays, squeue, scancel (from XBulk)
+    log.py          the global log ~/.xsurf/xsurf.log (from XBulk)
     cli.py          the XSurf command (today: show)
 
-Planned (PLAN.md, section 7): parser, convergence, surface, slurm, log,
-workflow, daemon, output.
+Planned (PLAN.md, section 7): parser, convergence, surface, workflow,
+daemon, output.
 """

@@ -7,8 +7,8 @@ there, and its lattice, ecutwfc, dual and k-point grid are the input here.
 Details: [docs/slab_generation.md](docs/slab_generation.md) (the slab from the Miller indices),
 [docs/surface_energy.md](docs/surface_energy.md) (σ, the fit, the relaxation analysis).
 
-Status (2026-12-14): step 0 closed; step 1 written (config, slab, qe_input, cli show,
-template, input_short, example, 217 tests), awaiting the user's commit.
+Status (2026-12-15): steps 0 and 1 committed; step 2 written (slurm.py and log.py copied from
+XBulk with the names changed, 238 tests), awaiting the user's commit. Next: step 3.
 
 ---
 
