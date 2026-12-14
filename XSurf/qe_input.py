@@ -10,7 +10,7 @@ slabs are symmetric; a note in the results otherwise): add it in the "qe"
 section (tefield, dipfield, edir, emaxpos, eopreg) if needed.
 
 pw_input writes the text, calculation_name gives the name used as pw.x prefix
-and as name of the folder and of the .pwi / .pwo files (planned: workflow.py).
+and as name of the folder and of the .pwi / .pwo files (workflow.Replay).
 """
 
 import io
@@ -60,8 +60,8 @@ def miller_text(hkl):
 
 
 def calculation_name(config, calculation, kpoints, layers=None, vacuum=None, supercell=(1, 1)):
-    """Name of one calculation: pw.x prefix, folder and file names (planned:
-    workflow.py). It contains what changes from one calculation to the next
+    """Name of one calculation: pw.x prefix, folder and file names
+    (workflow.Replay.calc, workflow.Replay.bulk). It contains what changes from one calculation to the next
     in a run:
       slab:  <prefix>_<hkl>_t<termination>_N_<layers>_vac_<vacuum>_<s1>x<s2>_k_<grid>_relax
       bulk:  <prefix>_<hkl>_bulk_k_<grid>
@@ -129,9 +129,9 @@ def pw_input(config, atoms, kpoints, calculation, prefix, outdir="./tmp", nosym=
     kpoints:     (n1, n2, n3), from slab.kpoint_grids
     calculation: "scf" or "relax"
     prefix:      pw.x prefix (calculation_name)
-    outdir:      pw.x's outdir (planned: the calculation's folder in the user's outdir)
+    outdir:      pw.x's outdir (workflow.Replay.outdir: the calculation's folder in the user's outdir)
     nosym:       the fourth result of slab.kpoint_grids, for the oriented bulk
-    The grid is checked (kpoints.check_grid) unless nosym. Planned: used by workflow.py.
+    The grid is checked (kpoints.check_grid) unless nosym. Used by workflow.Replay._submit.
     """
     if not nosym:
         check_grid(atoms.cell.array, kpoints)

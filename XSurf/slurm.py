@@ -25,9 +25,8 @@ its .pwo); a squeue that fails raises SlurmError, never an empty answer, so a
 running task is never taken for ended.
 
 Every function takes `run` (default subprocess.run) so the tests can play
-SLURM. Planned users (steps 3-4 of PLAN.md): workflow.py (submit, task_state),
-the daemon (queue, once per beat for all runs) and cli.py (write_job_script,
-queue and cancel).
+SLURM. Used by workflow.py (submit, task_state), daemon.beat (queue, once per
+beat for all runs) and cli.py (write_job_script, queue and cancel).
 """
 
 import getpass
@@ -90,7 +89,7 @@ def job_script(cluster):
 
 def write_job_script(config):
     """Write <run folder>/job.sh (job_script of config.Config.cluster) and
-    return its path. Planned: written by "XSurf run" (cli.py), and
+    return its path. Written by "XSurf run" (cli.cmd_run), and
     the same for every job of the run."""
     path = Path(config.run_folder) / JOB_SCRIPT
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -133,7 +132,7 @@ def queue(run=subprocess.run, user=None):
     -u <user> -o "%i|%T" (job id, state). A pending array that squeue still
     shows as "<job>_[0-3]" is expanded into its tasks. A single job (not an
     array) would be "<job>": XSurf only submits arrays.
-    Its answer goes to task_state; planned: called once per beat by the daemon."""
+    Its answer goes to task_state; called once per beat by daemon.beat."""
     user = user or os.environ.get("USER") or getpass.getuser()
     states = {}
     for line in _call(["squeue", "-h", "-r", "-u", user, "-o", "%i|%T"], run).splitlines():
@@ -166,7 +165,7 @@ def task_state(states, job_id, task):
 
 
 def cancel(job_ids, run=subprocess.run):
-    """scancel the given jobs (all their tasks). Planned: used by "XSurf stop" (cli.py)."""
+    """scancel the given jobs (all their tasks). Used by "XSurf stop" (cli.cmd_stop)."""
     job_ids = [str(j) for j in job_ids]
     if job_ids:
         _call(["scancel"] + job_ids, run)

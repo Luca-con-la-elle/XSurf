@@ -41,7 +41,7 @@ order, so the replay writes the same inputs.
 Each calculation lives in <run folder>/<phase>/<name>/ (<name>.pwi, <name>.pwo),
 its pw.x outdir in <outdir>/<prefix>/<phase>/<name>/ (never removed);
 <name> is qe_input.calculation_name. Every event goes to the global log (log.Log).
-Planned: used by the daemon (step 4).
+Used by daemon.beat (advance).
 """
 
 import subprocess
@@ -414,7 +414,7 @@ def advance(config, log, states, run=subprocess.run):
     """One beat for one run: replay its sequence and act. Returns
     ("running", None), ("failed", why) or ("done", Result); on failed / done
     the run event (FAILED <why> / DONE) is written in the log. Planned: the
-    results file before DONE (output.py, step 5), the daemon calls this (step 4)."""
+    results file before DONE (output.py, step 5). Used by daemon.beat."""
     replay = Replay(config, log, states, run)
     try:
         result = replay.walk()

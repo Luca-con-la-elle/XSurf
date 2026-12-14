@@ -11,8 +11,7 @@ what is new is the "surface" section, the two sweeps (layers, vacuum) and the
 tolerance on the surface energy.
 
 Who uses this module:
-- load_config: planned, the commands of cli.py (today `XSurf show`) and every beat of
-  the daemon
+- load_config: the commands of cli.py and every beat of the daemon (daemon.beat)
 - structure.build_atoms reads Config.structure; slab.py reads Config.surface;
   qe_input.py reads most of Config
 - structure.py, kpoints.py and slab.py raise ConfigError
@@ -109,7 +108,7 @@ class Structure:
 
 @dataclass(frozen=True)
 class Surface:
-    """The "surface" section. Used by slab.py (planned: workflow.py)."""
+    """The "surface" section. Used by slab.py and workflow.py."""
     miller: tuple                  # (h, k, l) on the conventional cell (4 indices converted)
     termination: int               # index of the plane where the slab starts (slab.terminations)
     supercell: tuple               # (s1, s2): (1, 1) = the primitive 1x1 cell
@@ -139,8 +138,8 @@ class Sweep:
     def middle(self):
         """The point in the middle of the initial sweep, value(nstep // 2): the
         vacuum of the layer sweep (user, 2026-12-14: V_ref = middle of the range;
-        a point of the vacuum sweep, so its relax is computed once). Planned:
-        used by workflow.py."""
+        a point of the vacuum sweep, so its relax is computed once). Used by
+        workflow.Replay.walk and cli.cmd_show."""
         return self.value(self.nstep // 2)
 
 
@@ -322,7 +321,7 @@ def load_config(path):
     (file name), starting_magnetization ({}), surface.termination (0),
     supercell ([1, 1]), rattle, rattle_layers, sigma_meV_atom, max_extra,
     bulk_modulus_GPa (None), thresholds (THRESHOLDS), qe ({}), run_dir (the
-    YAML's folder). Planned users: cli.py (today cli.cmd_show), the daemon.
+    YAML's folder). Used by cli.py and daemon.beat.
     """
     path = Path(path).resolve()
     base = path.parent

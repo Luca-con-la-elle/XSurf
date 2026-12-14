@@ -26,8 +26,8 @@ The steps, for a structure (config.Structure) and indices (h, k, l):
     XSurf, not an error of the input);
  8. rattle (supercell, section 11), kpoint_grids (PLAN.md, section 2).
 
-Who uses this module: planned, workflow.py (build_slab, oriented_bulk,
-kpoint_grids, rattle) and output.py (report); today cli.cmd_show (report).
+Who uses this module: workflow.py (build_slab, oriented_bulk, kpoint_grids,
+rattle, repeat), cli.cmd_show (report); planned: output.py (report).
 """
 
 from dataclasses import dataclass
@@ -446,7 +446,7 @@ def build_slab(oriented, termination, n_layers, vacuum, supercell=(1, 1)):
     1 = bottom. supercell (s1, s2): the 1x1 repeated. Checked by check_slab
     (RuntimeError if a check fails). info: hkl, termination, layers, planes per
     layer, vacuum, supercell, rotation, shift (z added to centre the slab).
-    Used by cli.cmd_show; planned: workflow.py."""
+    Used by cli.cmd_show and workflow.Replay.start."""
     if n_layers < 1 or vacuum < 0:
         raise ConfigError(f"a slab needs at least 1 layer and vacuum >= 0 (got {n_layers}, {vacuum})")
     per_layer = layer_planes(oriented, termination)
@@ -496,7 +496,7 @@ def oriented_bulk(oriented):
     """The oriented bulk cell (u, v, w), rotated as the slab (u along x, the
     normal along z; w oblique), with the atoms of the basis: the bulk reference
     of the surface energy (docs/surface_energy.md, section 2).
-    Planned: used by workflow.py (step 0_bulk)."""
+    Used by workflow.Replay (step 0_bulk) and cli.cmd_show."""
     rotation = oriented.rotation
     cell = oriented.vectors @ rotation.T
     cell[np.abs(cell) < 1e-12] = 0.0
@@ -609,7 +609,7 @@ def rattle(slab, amplitude, layers, seed=RATTLE_SEED):
     """The slab (a supercell) with the atoms of the outer `layers` layers of
     each face displaced at random (|d| <= amplitude, Angstrom), the same way on
     the two faces (docs/slab_generation.md, section 11). Returns
-    (new slab, symmetric?). Planned: used by workflow.py (step 4_super).
+    (new slab, symmetric?). Used by workflow.Replay.start (supercells).
 
     - Layers per face: min(layers, N // 2), at least 1 (N = 1: the only layer).
     - Random vectors from a fixed seed: the same result at every replay.
@@ -690,7 +690,7 @@ def kpoint_grids(bulk_cell, bulk_grid, slab_cell, oriented_cell, supercell=(1, 1
     which may mix w with u and v (fcc(100): its grid (14, 14, 19) breaks them):
     then the oriented bulk is computed with nosym = .true. (pw.x uses the whole
     grid, correct for any grid), instead of changing the in-plane numbers.
-    Used by cli.cmd_show; planned: workflow.py."""
+    Used by cli.cmd_show and workflow.Replay."""
     dk = float(np.min(np.linalg.norm(reciprocal_vectors(bulk_cell), axis=1) / np.array(bulk_grid)))
     b_slab = np.linalg.norm(reciprocal_vectors(slab_cell), axis=1)
     s1, s2 = supercell

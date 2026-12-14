@@ -25,8 +25,8 @@ its modules copied and adapted (do not import from XBulk, do not change XBulk fr
 - Every new module comes with pytest tests. Tell me when a stage is complete so I can commit.
 
 ## Where we are
-- 2026-12-15: steps 0-2 committed; step 3 written (parser, convergence, surface, workflow, fake
-  cluster in tests/conftest.py; 269 tests), awaiting the user's commit. Next: step 4 (daemon, cli).
+- 2026-12-15: steps 0-3 committed; step 4 written (daemon, cli run/stop/status/daemon; 285 tests),
+  awaiting the user's commit. Next: step 5 (output.py = results file, README.md = user guide).
 - The global log is ~/.xsurf/xsurf.log ($XSURF_HOME in the tests); job script variable $XSURF_NAME.
 
 ## Principles (the user's, as in XBulk; do not add what XBulk removed)
@@ -55,3 +55,7 @@ its modules copied and adapted (do not import from XBulk, do not change XBulk fr
   `python -m venv .venv && .venv/bin/pip install -e ".[dev]"`.
 - Tests: `pytest` (from the XSurf folder).
 - `XSurf show file.yaml [--layers N] [--vacuum V] [--xyz slab.xyz]`: the slab, without submitting.
+- Runs: `XSurf run file.yaml`, `XSurf status [file.yaml] [-n N]`, `XSurf stop file.yaml`,
+  `XSurf daemon start|stop|status` (also `python -m XSurf ...`). Tests never start a real daemon
+  (`conftest.FakePopen`). The XSurf daemon (~/.xsurf) runs next to XBulk's (~/.xbulk).
+- Crontab for restarts: `*/10 * * * * bash -lc "$HOME/.local/bin/XSurf daemon start"`.

@@ -7,8 +7,9 @@ there, and its lattice, ecutwfc, dual and k-point grid are the input here.
 Details: [docs/slab_generation.md](docs/slab_generation.md) (the slab from the Miller indices),
 [docs/surface_energy.md](docs/surface_energy.md) (σ, the fit, the relaxation analysis).
 
-Status (2026-12-15): steps 0-2 committed; step 3 written (parser, convergence, surface, workflow,
-fake cluster; 269 tests), awaiting the user's commit. Next: step 4 (daemon + cli run/stop/status).
+Status (2026-12-15): steps 0-3 committed; step 4 written (daemon.py copied from XBulk, cli run /
+stop / status / daemon next to show; 285 tests), awaiting the user's commit. Next: step 5 (output
++ README).
 
 ---
 
@@ -122,7 +123,7 @@ bulk (≈ 0 if the lattice parameter is the equilibrium one of these settings) i
 | module | origin | does |
 |---|---|---|
 | `slurm.py`, `log.py`, `daemon.py` | XBulk, renamed (`$XSURF_NAME`, jobs `XS_`, `~/.xsurf/`) | job arrays, squeue, the global log, the daemon |
-| `cli.py` | XBulk + `show` | `XSurf run / stop / status / daemon / show` |
+| `cli.py` | XBulk + `show` | `XSurf show / run / stop / status / daemon` |
 | `lattice.py`, `kpoints.py` | XBulk | conventional and primitive cells, k-grid symmetry |
 | `parser.py` | XBulk, scf + relax, + first scf energy | pw.x output (pressure required only for the bulk scf) |
 | `qe_input.py` | XBulk, scf + relax only | pw.x input |

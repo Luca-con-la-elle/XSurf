@@ -15,9 +15,10 @@ How the modules work together (PLAN.md; docs/ for the physics).
     surface.py      surface energies (direct, Boettger, fit), relaxation analysis
     workflow.py     the sequence of the calculations, replayed from the files and
                     the log at every beat
+    daemon.py       the background process: a beat every 120 s on every active run
     slurm.py        job.sh, sbatch of job arrays, squeue, scancel (from XBulk)
     log.py          the global log ~/.xsurf/xsurf.log (from XBulk)
-    cli.py          the XSurf command (today: show)
+    cli.py          the XSurf command: show, run, stop, status, daemon
 
-Planned (PLAN.md, section 7): daemon, output.
+Planned (PLAN.md, section 7, step 5): output.py, the results file.
 """

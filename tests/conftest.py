@@ -1,5 +1,6 @@
-"""Shared pieces of the tests of workflow.py: an input for a small run, and a
-fake cluster that plays SLURM and pw.x (adapted from XBulk's conftest.py).
+"""Shared pieces of the tests of workflow.py, daemon.py and cli.py: an input
+for a small run, a fake cluster that plays SLURM and pw.x, and a fake Popen
+so that no test ever starts a real daemon (adapted from XBulk's conftest.py).
 
 pytest reads conftest.py by itself; its fixtures (functions marked with
 @pytest.fixture) are given to every test that names them as arguments.
@@ -209,9 +210,22 @@ def cluster():
     return FakeCluster()
 
 
+class FakePopen:
+    """Stands in for subprocess.Popen in daemon.start (daemon.spawn): no real
+    daemon is ever started by the tests. FakePopen.calls: the commands."""
+    calls = []
+
+    def __init__(self, command, **kwargs):
+        FakePopen.calls.append(command)
+
+
 @pytest.fixture(autouse=True)
-def xsurf_home(tmp_path, monkeypatch):
-    """Every test: ~/.xsurf is tmp_path/home (the global log never goes to the real home)."""
+def no_real_daemon(tmp_path, monkeypatch):
+    """Every test: daemon.spawn is FakePopen, and ~/.xsurf is tmp_path/home
+    (the global log never goes to the real home)."""
+    from XSurf import daemon
+    FakePopen.calls = []
+    monkeypatch.setattr(daemon, "spawn", FakePopen)
     monkeypatch.setenv("XSURF_HOME", str(tmp_path / "home"))
 
 
