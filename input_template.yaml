@@ -1,0 +1,347 @@
+# =============================================================================
+# XSurf input TEMPLATE: copy this file, rename it and fill in the values.
+# The same entries without the long explanations: input_short.yaml.
+# Filled example: examples/Au_111.yaml.
+# Empty entries count as not given: an OPTIONAL one gets its default, a
+# REQUIRED one stops XSurf with the name of what is missing.
+# =============================================================================
+#
+# WHAT XSURF CHECKS (config.load_config)
+#   Only that everything NEEDED is there: the required entries, one existing
+#   pseudopotential file per element, a known spin, the Miller indices, the two
+#   sweeps, and that the bulk k-point grid respects the symmetry of the lattice.
+#   Nothing else: a wrong value is YOUR responsibility, and pw.x or SLURM will
+#   tell you about it. The SLAB that XSurf builds is checked every time
+#   (slab.check_slab: normal along G_hkl, in-plane vectors of the lattice,
+#   primitive 1x1 cell, atoms on bulk sites): a failure there is a bug of XSurf.
+#
+# LOOK AT THE SLAB FIRST
+#   XSurf show <this file> [--layers N] [--vacuum V] [--xyz slab.xyz]
+#   prints the surface cell, the checks, the atomic planes and their stacking
+#   (A, B, C...), the terminations and the k-point grids, without submitting
+#   anything; --xyz writes the slab to look at (ase gui, VESTA).
+#
+# THE SEQUENCE OF CALCULATIONS (PLAN.md, section 2; planned, steps 3-4)
+#   0. oriented bulk   scf of the bulk in the slab's cell (u, v, w): the energy
+#                      per atom of the surface energy
+#   1. layer sweep     a relax per number of layers, at the vacuum in the middle
+#                      of the vacuum sweep
+#   2. vacuum sweep    a relax per vacuum, at the chosen number of layers, each from
+#                      the relaxed slab of step 1
+#   3. recheck         (most layers, chosen vacuum) against (chosen layers,
+#                      chosen vacuum); lost -> the layer sweep again
+#   4. supercell       (only if asked) the converged slab NxM, rattled, relaxed;
+#                      a lower surface energy = a reconstruction -> 5. recheck there
+#   Output: <run_dir>/<prefix>/<prefix>_results.txt; every event in ~/.xsurf/xsurf.log
+#
+# YAML SYNTAX IN SHORT
+#   key: value              one setting. Indentation (SPACES, never tabs) puts a key
+#                           inside the section above it.
+#   key: {a: 1, b: 2}       a group of settings on one line
+#   key: [1, 2, 3]          a list on one line
+#   key: |                  a block of text: the indented lines below, kept as they are
+#   true / false            yes-or-no values
+#   1e-9                    a number (XSurf accepts it; plain YAML would read it as text)
+#   # ...                   a comment: ignored
+
+
+# #############################################################################
+#
+#   PART 1. THE BULK (from XBulk: the same entries, paste them)
+#
+# #############################################################################
+
+# =============================================================================
+# prefix                                                     OPTIONAL
+# =============================================================================
+# Syntax:   prefix: <text, no spaces>
+# Default:  the name of this file without ".yaml"
+# The name of the run: its folder is <run_dir>/<prefix>/, and every calculation
+# gets a name that starts with it (qe_input.calculation_name):
+#     <prefix>_<hkl>_t<termination>_N_<layers>_vac_<vacuum>_<s1>x<s2>_k_<grid>_relax
+#     <prefix>_<hkl>_bulk_k_<grid>                         (the oriented bulk)
+#   e.g. Au_111_t0_N_7_vac_12_1x1_k_16_16_1_relax; a negative index is written
+#   with "m": (1,-1,0) -> 1m10.
+prefix:
+
+
+# =============================================================================
+# structure                                                  REQUIRED
+# =============================================================================
+# The BULK crystal, exactly as in XBulk (paste the lattice parameters that XBulk
+# found: the slab keeps the bulk in-plane lattice, so they must be the
+# equilibrium ones of THESE settings: pseudopotentials, ecutwfc, functional).
+structure:
+  # ---------------------------------------------------------------------------
+  # The cell: EITHER "bravais" + its parameters, OR "cell_vectors".
+  # ---------------------------------------------------------------------------
+  #   bravais    lattice                         parameters (conventional cell)
+  #   --------   -----------------------------   -----------------------------
+  #   sc         simple cubic                    a
+  #   bcc        body-centred cubic              a
+  #   fcc        face-centred cubic              a
+  #   tet        tetragonal                      a, c
+  #   bct        body-centred tetragonal         a, c
+  #   ortho      orthorhombic                    a, b, c
+  #   ortho_c    C-centred orthorhombic          a, b, c
+  #   ortho_bc   body-centred orthorhombic       a, b, c
+  #   ortho_fc   face-centred orthorhombic       a, b, c
+  #   hex        hexagonal                       a, c
+  #   rhombo     rhombohedral                    a, alpha
+  #   mono       monoclinic (unique axis b)      a, b, c, beta
+  #   mono_c     C-centred monoclinic            a, b, c, beta
+  #   tric       triclinic                       a, b, c, alpha, beta, gamma
+  #
+  #   Lengths in Angstrom, angles in degrees. These are lattices, not
+  #   structures: hcp is hex with 2 atoms, diamond and rocksalt are fcc with 2 atoms.
+  #   ASE builds the CONVENTIONAL cell (a along x, b in the xy plane); the
+  #   Miller indices of "surface" refer to it. The primitive cell follows with
+  #   the centring matrix (lattice.py):
+  #     fcc, ortho_fc:          a1 = (b+c)/2, a2 = (a+c)/2, a3 = (a+b)/2
+  #     bcc, bct, ortho_bc:     a1 = (-a+b+c)/2, a2 = (a-b+c)/2, a3 = (a+b-c)/2
+  #     ortho_c, mono_c:        a1 = (a-b)/2, a2 = (a+b)/2, a3 = c
+  #     all the others:         the conventional cell is already primitive
+  bravais:
+  a:
+  b:
+  c:
+  alpha:
+  beta:
+  gamma:
+
+  # Option 2: three cell vectors, one row each, Angstrom. The Miller indices
+  # then refer to THESE vectors.
+  cell_vectors:
+
+  # ---------------------------------------------------------------------------
+  # The atoms: EITHER positions_crystal OR positions_angstrom.
+  # ---------------------------------------------------------------------------
+  # One row per atom,  - [Element, x, y, z]
+  # positions_crystal:  fractions of the three PRIMITIVE vectors
+  # positions_angstrom: Cartesian coordinates in Angstrom, same axes as the cell
+  # Example, hcp Ru (bravais: hex): - [Ru, 0.3333333, 0.6666667, 0.25]
+  #                                 - [Ru, 0.6666667, 0.3333333, 0.75]
+  positions_crystal:
+  positions_angstrom:
+
+
+# =============================================================================
+# pseudo_dir, pseudos, dual, spin, starting_magnetization
+# =============================================================================
+# As in XBulk (REQUIRED: pseudo_dir, pseudos, dual, spin).
+#   pseudo_dir:   folder of the UPF files; relative to THIS file; "~", $VARIABLES work
+#   pseudos:      {Element: file name, ...}, one per element (the file must exist)
+#   dual:         ecutrho / ecutwfc: 4 for norm-conserving, 8-12 for ultrasoft / PAW
+#   spin:         none | collinear (nspin = 2) | noncollinear (with spin-orbit)
+#   starting_magnetization: OPTIONAL, {Element: -1..1}
+pseudo_dir:
+pseudos:                                 # e.g.  {Au: Au.upf}
+dual:
+spin:
+starting_magnetization:
+
+
+# =============================================================================
+# ecutwfc, kpoints                                           REQUIRED
+# =============================================================================
+# The values converged on the bulk (XBulk's results file). XSurf does not
+# converge them again.
+#   ecutwfc:  Ry; ecutrho = dual * ecutwfc.
+#   kpoints:  [n1, n2, n3], the bulk grid on the PRIMITIVE cell of "structure"
+#             (no shift). XSurf takes its finest spacing dk = min |b_i| / n_i and
+#             gives the slab n = ceil(|b| / dk) points along each in-plane
+#             reciprocal vector (rounded up to a multiple of the supercell), 1
+#             along z; the oriented bulk gets the same in-plane numbers (the
+#             k-point errors then cancel in the surface energy) and its own n3
+#             (slab.kpoint_grids; nosym if that grid breaks its symmetry).
+ecutwfc:
+kpoints:
+
+
+# #############################################################################
+#
+#   PART 2. THE SURFACE
+#
+# #############################################################################
+
+# =============================================================================
+# surface                                                    REQUIRED (miller)
+# =============================================================================
+#   miller:         [h, k, l] on the CONVENTIONAL cell (the usual indices: Au(111),
+#                   Fe(110)); hexagonal lattices also [h, k, i, l] with
+#                   i = -(h + k), e.g. Ru(0001) = [0, 0, 0, 1].
+#                   The top face of the slab is (hkl): its normal is along
+#                   G_hkl = h b1 + k b2 + l b3.
+#   termination:    OPTIONAL, default 0. The atomic plane where the slab starts,
+#                   by its index in one period of the stacking (XSurf show
+#                   lists the planes and groups the equivalent terminations).
+#                   An element with one atom per primitive cell has one termination.
+#   supercell:      OPTIONAL, default [1, 1] (the primitive 1x1 surface cell).
+#                   [s1, s2]: at the end the converged slab is relaxed again in
+#                   the s1 x s2 cell, to look for reconstructions (only those
+#                   that move atoms, commensurate with the cell: the Au(110)
+#                   missing row or the Au(111) herringbone, which add or remove
+#                   atoms, cannot appear).
+#   rattle:         OPTIONAL, default 0.05 Angstrom, supercell only: largest random
+#                   displacement of the atoms. Without it the relax would keep
+#                   the 1x1 symmetry and could never reconstruct. Fixed seed:
+#                   the same displacements every time.
+#   rattle_layers:  OPTIONAL, default 2: outer layers of EACH face that are
+#                   rattled (at most half of the layers); the two faces get the
+#                   same displacements through the symmetry that exchanges them,
+#                   so they stay equivalent.
+# What a slab is (slab.build_slab): the 1x1 cell u, v (the two shortest in-plane
+# lattice vectors, angle 90-120 degrees; hexagonal nets 120), c perpendicular to
+# the surface; N layers (a layer = the smallest block of atomic planes with the
+# bulk composition: one plane for an element); "vacuum" Angstrom between the
+# outermost atoms of two images; the slab centred in c; every atom free.
+surface:
+  miller:
+  termination: 0
+  supercell: [1, 1]
+  rattle: 0.05
+  rattle_layers: 2
+
+
+# =============================================================================
+# convergence                                                REQUIRED
+# =============================================================================
+#   layers:   number of layers, start, start + step, ..., start + nstep * step
+#             (start may be 1 or 2).
+#   vacuum:   Angstrom, same form. The layer sweep is done at the vacuum in the
+#             MIDDLE of this sweep (start + (nstep // 2) * step).
+#   sigma_meV_atom:  OPTIONAL, default 5.0. The tolerance on the surface energy,
+#             per atom of the surface: sigma * A / (atoms per layer), in meV
+#             (A = area of the cell). 5 meV/atom = 0.69 meV/A^2 = 11 mJ/m^2 on
+#             Au(111). Why 5 and not 1: the surface energy oscillates with the
+#             number of layers (quantum size effects; +-3 meV/atom up to 18 layers
+#             in Au(111)): docs/surface_energy.md, section 6.
+#   max_extra: OPTIONAL, default 10: points that may be added to a sweep.
+# The rule (as XBulk): a point is converged when at least 3 later points have
+# been computed and the point and ALL later ones agree within the tolerance.
+# The first converged point is chosen; otherwise one point is added with the
+# same step, at most max_extra.
+convergence:
+  layers:
+    start: 3
+    step: 1
+    nstep: 6                     # nstep + 1 slabs
+  vacuum:
+    start: 8.0                   # Angstrom
+    step: 2.0
+    nstep: 4                     # layer sweep at 12 A
+  sigma_meV_atom: 5.0
+  max_extra: 10
+
+
+# =============================================================================
+# bulk_modulus_GPa                                           OPTIONAL
+# =============================================================================
+# Only for a note in the results: the pressure P of the oriented bulk turned
+# into the error on the lattice parameter, da/a = -P / (3 B). P is ~0 if the
+# lattice parameter of "structure" is the equilibrium one of these settings.
+bulk_modulus_GPa:
+
+
+# =============================================================================
+# thresholds                                                 OPTIONAL
+# =============================================================================
+# pw.x convergence thresholds; the values below are the defaults.
+#   scf:    conv_thr (Ry): end of the scf cycle, in every calculation
+#   relax:  etot_conv_thr (Ry), forc_conv_thr (Ry/bohr): end of a relax
+thresholds:
+  scf:
+    conv_thr: 1.0e-10
+  relax:
+    etot_conv_thr: 1.0e-4
+    forc_conv_thr: 1.0e-3
+
+
+# =============================================================================
+# qe                                                         OPTIONAL
+# =============================================================================
+# Any pw.x setting, by namelist, written in the inputs AS IT IS (not checked).
+# The values below are XSurf's defaults (used also for an entry you delete).
+# &IONS is written only in the relaxes; there is no &CELL (the cell never moves).
+# XSurf sets by itself: calculation (scf for the oriented bulk, relax for the
+# slabs), prefix, outdir, pseudo_dir, ecutwfc, ecutrho, the spin keys, tstress
+# (oriented bulk only), nosym (oriented bulk, if its grid needs it), ibrav = 0
+# and the cards; max_seconds is 90 % of the time of the job unless you write it.
+# A value of the "thresholds" section wins over the same key here.
+#
+# Dipole correction: NOT by default. The slabs are symmetric (the two faces are
+# the same), so they have no dipole. If XSurf show says the faces are NOT
+# equivalent (a polar or asymmetric slab), add it in system:
+#     tefield: true, dipfield: true, edir: 3, emaxpos: <just inside the vacuum>, eopreg: 0.1
+# van der Waals: none by default, as XBulk (uncomment to use DFT-D3; use the same
+# as for the bulk lattice parameter).
+qe:
+  control:
+    disk_io: low                 # wavefunctions saved only at the end
+    tprnfor: true                # forces
+    nstep: 200                   # largest number of ionic steps of a relax
+  system:
+    occupations: smearing
+    smearing: gauss              # gauss | mv | mp | fd
+    degauss: 0.02                # Ry
+    # vdw_corr: dft-d3
+    # dftd3_version: 4
+    # dftd3_threebody: true
+  electrons:
+    diagonalization: david
+    electron_maxstep: 200        # largest number of scf iterations
+    mixing_mode: local-TF        # local-TF: good for slabs (charge sloshing in the vacuum)
+    mixing_beta: 0.33
+  ions:
+    ion_dynamics: bfgs
+
+
+# #############################################################################
+#
+#   PART 3. WHERE IT IS COMPUTED (as XBulk)
+#
+# #############################################################################
+
+# =============================================================================
+# run_dir                                                    OPTIONAL
+# =============================================================================
+# Default: the folder of this file. The run lives in <run_dir>/<prefix>/
+# (job.sh, one folder per phase and per calculation with <name>.pwi / .pwo,
+# <prefix>_results.txt). pw.x's own files are NOT here: see outdir.
+run_dir:
+
+
+# =============================================================================
+# outdir                                                     REQUIRED
+# =============================================================================
+# Where pw.x writes its temporary files, e.g. $SCRATCH/xsurf: one folder per
+# calculation, <outdir>/<prefix>/<phase>/<name>/, NEVER removed by XSurf.
+outdir:
+
+
+# =============================================================================
+# cluster                                                    REQUIRED
+# =============================================================================
+# The job script, ALL its lines and only those, after "|" (indented); XSurf
+# submits it as a job array and adds two lines (XSURF_NAME=<calculation>, cd
+# into its folder). The pw.x line must read $XSURF_NAME.pwi and write
+# $XSURF_NAME.pwo. Do not write --job-name, --chdir, --array, --output, --error.
+# #SBATCH --time sets pw.x's max_seconds (90 % of it). Relaxes of slabs are much
+# longer than a bulk scf: give enough time.
+# Example: leonardo (CINECA), GPU partition, QE 7.4.1.
+cluster: |
+  #!/bin/bash
+  #SBATCH --account=MY_ACCOUNT
+  #SBATCH --partition=boost_usr_prod
+  #SBATCH --time=04:00:00
+  #SBATCH --nodes=1
+  #SBATCH --ntasks-per-node=1
+  #SBATCH --cpus-per-task=8
+  #SBATCH --gres=gpu:1
+  export OMP_NUM_THREADS=$SLURM_CPUS_PER_TASK
+  export OMP_PLACES=cores
+  export OMP_PROC_BIND=close
+  module purge
+  module load profile/chem-phys
+  module load quantum-espresso/7.4.1--hpcx-mpi--2.19--nvhpc--24.5-openblas
+  mpirun -np $SLURM_NTASKS --map-by socket:PE=$SLURM_CPUS_PER_TASK --rank-by core pw.x -nk 1 -in $XSURF_NAME.pwi > $XSURF_NAME.pwo

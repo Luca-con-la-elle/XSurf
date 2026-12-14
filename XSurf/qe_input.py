@@ -1,0 +1,146 @@
+"""Write pw.x input files with ASE, and name each calculation.
+
+Adapted from XBulk's qe_input.py. XSurf has two kinds of calculation:
+- "scf":   the oriented bulk (step 0_bulk, the reference energy per atom);
+- "relax": every slab (layer and vacuum sweeps, rechecks, supercell): the
+           atoms move, the cell is fixed (the in-plane lattice is the bulk's,
+           c is set by the vacuum).
+No &CELL: XSurf never moves the cell. No dipole correction by default (the
+slabs are symmetric; a note in the results otherwise): add it in the "qe"
+section (tefield, dipfield, edir, emaxpos, eopreg) if needed.
+
+pw_input writes the text, calculation_name gives the name used as pw.x prefix
+and as name of the folder and of the .pwi / .pwo files (planned: workflow.py).
+"""
+
+import io
+import re
+
+from ase.io.espresso import write_espresso_in
+
+from .config import NAMELISTS, SPIN
+from .kpoints import check_grid
+
+# XSurf's kinds of calculation (the same names as pw.x's "calculation").
+CALCULATIONS = ("scf", "relax")
+
+# pw.x settings used when the "qe" section does not give them: XBulk's
+# defaults, with tstress only where a pressure means something.
+# - control: disk_io = 'low'; tprnfor prints the forces; nstep = at most 200
+#   ionic steps of a relax; tstress: True only for the oriented bulk (its
+#   pressure tells whether the lattice parameter is the equilibrium one of these
+#   settings, a note in the results); a slab with vacuum has no pressure.
+# - system: smearing for metals (degauss in Ry); no van der Waals correction.
+# - electrons: Davidson, at most 200 scf iterations, local-TF mixing (good for
+#   slabs: it damps the charge sloshing across the vacuum), beta 0.33.
+# - ions: BFGS for the atoms; written only in the relaxes.
+DEFAULTS = {
+    "control": {"restart_mode": "from_scratch", "disk_io": "low", "tprnfor": True,
+                "nstep": 200},
+    "system": {"occupations": "smearing", "smearing": "gauss", "degauss": 0.02},
+    "electrons": {"diagonalization": "david", "electron_maxstep": 200,
+                  "mixing_mode": "local-TF", "mixing_beta": 0.33},
+    "ions": {"ion_dynamics": "bfgs"},
+}
+
+# Group of config.THRESHOLDS -> (namelist, calculations that use it).
+THRESHOLD_PLACE = {
+    "scf": ("electrons", ("scf", "relax")),
+    "relax": ("control", ("relax",)),
+}
+
+# Namelists written only for the calculations that read them.
+ONLY_FOR = {"ions": ("relax",)}
+
+
+def miller_text(hkl):
+    """(1, -1, 0) -> "1m10": the indices in a name of a folder (a minus sign
+    would be read as an option by some commands). Used by calculation_name."""
+    return "".join(str(i) if i >= 0 else f"m{-i}" for i in hkl)
+
+
+def calculation_name(config, calculation, kpoints, layers=None, vacuum=None, supercell=(1, 1)):
+    """Name of one calculation: pw.x prefix, folder and file names (planned:
+    workflow.py). It contains what changes from one calculation to the next
+    in a run:
+      slab:  <prefix>_<hkl>_t<termination>_N_<layers>_vac_<vacuum>_<s1>x<s2>_k_<grid>_relax
+      bulk:  <prefix>_<hkl>_bulk_k_<grid>
+    e.g. "Au_111_t0_N_7_vac_12_1x1_k_16_16_1_relax". Vacuum in Angstrom,
+    without useless decimals. ecutwfc, positions, spin and "qe" are the same for
+    the whole run (a new input needs a new prefix)."""
+    if calculation not in CALCULATIONS:
+        raise ValueError(f"calculation must be one of {CALCULATIONS}, got {calculation!r}")
+    surface = config.surface
+    grid = "_".join(str(n) for n in kpoints)
+    start = f"{config.prefix}_{miller_text(surface.miller)}"
+    if layers is None:
+        return f"{start}_bulk_k_{grid}"
+    s1, s2 = supercell
+    return (f"{start}_t{surface.termination}_N_{layers}_vac_{vacuum:g}_{s1}x{s2}_k_{grid}"
+            f"_{calculation}")
+
+
+def _settings(config, calculation, prefix, outdir, nosym):
+    """The pw.x settings, grouped by namelist. Used by pw_input.
+    Later steps win, as in XBulk: DEFAULTS, max_seconds (config.Config.max_seconds),
+    the "qe" section, the "thresholds" section, then XSurf's own keys
+    (calculation, prefix, outdir, pseudo_dir, ecutwfc, ecutrho, spin, tstress
+    for the bulk, nosym when kpoint_grids asks for it)."""
+    settings = {name: dict(DEFAULTS.get(name, {})) for name in NAMELISTS}
+    if config.max_seconds is not None:
+        settings["control"]["max_seconds"] = config.max_seconds
+    for namelist, values in config.qe.items():
+        settings[namelist].update(values)
+    for group, values in config.thresholds.items():
+        namelist, used_by = THRESHOLD_PLACE[group]
+        if calculation in used_by:
+            settings[namelist].update(values)
+    for namelist, used_by in ONLY_FOR.items():
+        if calculation not in used_by:
+            settings[namelist] = {}
+    settings["control"].update(calculation=calculation, prefix=prefix, outdir=str(outdir),
+                               pseudo_dir=str(config.pseudo_dir))
+    if calculation == "scf":
+        settings["control"]["tstress"] = True
+    settings["system"].update(ecutwfc=config.ecutwfc, ecutrho=config.dual * config.ecutwfc)
+    settings["system"].update(SPIN[config.spin])
+    if nosym:
+        settings["system"]["nosym"] = True
+    return settings
+
+
+def _set_magnetization(text, values):
+    """Put the user's starting magnetization in the input text (ASE replaces
+    it with 0.0 without any warning). As XBulk. Used by pw_input."""
+    text = re.sub(r"^\s*starting_magnetization\(\d+\).*\n", "", text, flags=re.M)
+    species = text.split("ATOMIC_SPECIES\n")[1].split("\n\n")[0].splitlines()
+    lines = "".join(
+        f"   starting_magnetization({i}) = {values[row.split()[0]]}\n"
+        for i, row in enumerate(species, start=1) if row.split()[0] in values)
+    return text.replace("&SYSTEM\n", "&SYSTEM\n" + lines)
+
+
+def pw_input(config, atoms, kpoints, calculation, prefix, outdir="./tmp", nosym=False):
+    """The text of one pw.x input file.
+
+    config:      from config.load_config
+    atoms:       the slab (slab.build_slab, slab.rattle) or the oriented bulk
+                 (slab.oriented_bulk), ASE Atoms in Angstrom
+    kpoints:     (n1, n2, n3), from slab.kpoint_grids
+    calculation: "scf" or "relax"
+    prefix:      pw.x prefix (calculation_name)
+    outdir:      pw.x's outdir (planned: the calculation's folder in the user's outdir)
+    nosym:       the fourth result of slab.kpoint_grids, for the oriented bulk
+    The grid is checked (kpoints.check_grid) unless nosym. Planned: used by workflow.py.
+    """
+    if not nosym:
+        check_grid(atoms.cell.array, kpoints)
+    buffer = io.StringIO()
+    # No constraints: in a relax every atom is free (symmetric slab, user 2026-12-14)
+    write_espresso_in(
+        buffer, atoms,
+        input_data=_settings(config, calculation, prefix, outdir, nosym),
+        pseudopotentials=config.pseudos,
+        kpts=kpoints, koffset=(0, 0, 0),     # no shift: the grid contains Gamma
+        crystal_coordinates=True)
+    return _set_magnetization(buffer.getvalue(), config.starting_magnetization)

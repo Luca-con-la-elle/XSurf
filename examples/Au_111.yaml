@@ -1,0 +1,41 @@
+# Example: the Au(111) surface. Every entry is explained in input_template.yaml.
+#   XSurf show examples/Au_111.yaml                 the slab, its planes (ABC), the k-grids
+#   XSurf show examples/Au_111.yaml --xyz Au.xyz    ... and the slab to look at
+prefix: Au
+structure:
+  bravais: fcc
+  a: 4.1466                              # Angstrom: E(V) without vdW (Au_Interface/step_3, vdw_none)
+  positions_crystal:
+    - [Au, 0.0, 0.0, 0.0]
+pseudo_dir: ../../pseudopots             # relative to this file
+pseudos: {Au: Au.upf}                    # norm-conserving, fully relativistic
+dual: 4
+spin: noncollinear                       # spin-orbit (Au.upf is fully relativistic)
+starting_magnetization: {Au: 0.1}
+ecutwfc: 100                             # Ry, converged on the bulk
+kpoints: [16, 16, 16]                    # bulk primitive cell, converged
+surface:
+  miller: [1, 1, 1]
+  termination: 0                         # fcc(111): one termination
+  supercell: [1, 1]                      # [2, 2]: look for reconstructions at the end
+convergence:
+  layers: {start: 3, step: 1, nstep: 8}  # 3 ... 11 layers
+  vacuum: {start: 8.0, step: 2.0, nstep: 4}   # 8 ... 16 A; layers at 12 A
+  sigma_meV_atom: 5.0
+  max_extra: 10
+bulk_modulus_GPa: 147                    # Au_Interface/step_3 vdw_none: only for a note
+outdir: $SCRATCH/xsurf
+cluster: |
+  #!/bin/bash
+  #SBATCH --account=MY_ACCOUNT
+  #SBATCH --partition=boost_usr_prod
+  #SBATCH --time=04:00:00
+  #SBATCH --nodes=1
+  #SBATCH --ntasks-per-node=1
+  #SBATCH --cpus-per-task=8
+  #SBATCH --gres=gpu:1
+  export OMP_NUM_THREADS=$SLURM_CPUS_PER_TASK
+  module purge
+  module load profile/chem-phys
+  module load quantum-espresso/7.4.1--hpcx-mpi--2.19--nvhpc--24.5-openblas
+  mpirun -np $SLURM_NTASKS pw.x -nk 1 -in $XSURF_NAME.pwi > $XSURF_NAME.pwo

@@ -1,0 +1,41 @@
+# pyproject.toml: XSurf as a Python package (PEP 621), as XBulk's.
+# Install for development, inside the virtual environment:
+#     python -m venv .venv
+#     .venv/bin/pip install -e ".[dev]"
+# (or ./install.sh, which also links the XSurf command into ~/.local/bin)
+
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "xsurf"                      # name for pip; the import name stays "XSurf" (folder name)
+version = "0.1.0"
+description = "Surface slab convergence with Quantum ESPRESSO on a SLURM cluster"
+readme = "PLAN.md"
+requires-python = ">=3.10"
+dependencies = [
+    "numpy>=1.24",
+    "scipy>=1.10",
+    "pyyaml>=6.0",
+    # ASE builds the atoms and writes the pw.x inputs; slab.lattice_basis uses
+    # ase.build.general_surface.ext_gcd. Upper bound: a new minor version only
+    # after pytest passes with it (as XBulk).
+    "ase>=3.29,<3.31",
+    # symmetry of the slab: which operation exchanges the two faces
+    # (slab.face_exchange). Tested with 2.8.
+    "spglib>=2.5,<3",
+]
+
+[project.scripts]
+XSurf = "XSurf.cli:main"
+
+[project.optional-dependencies]
+dev = ["pytest>=7"]
+
+[tool.setuptools]
+packages = ["XSurf"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]

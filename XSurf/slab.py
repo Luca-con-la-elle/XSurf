@@ -1,0 +1,750 @@
+"""The slab of a surface (hkl): cell, planes, stacking, terminations, layers,
+vacuum, supercell, rattle, k-point grids, and the checks on the result.
+
+Physics and conventions: docs/slab_generation.md (the section numbers below
+refer to it). Decisions of the user (2026-12-14): Miller indices on the
+CONVENTIONAL cell; the 1x1 cell is the PRIMITIVE surface cell, Gauss-reduced,
+with the angle between u and v in 90-120 degrees (120 for hexagonal nets); a layer
+is the smallest stoichiometric block of atomic planes; symmetric slab, every
+atom free; the supercell is rattled on the outer layers, the same way on the
+two faces. ASE (cells, atoms) and spglib (symmetry) only, no pymatgen
+(user, 2026-12-14: it would only give u and v, and not reliably).
+
+The steps, for a structure (config.Structure) and indices (h, k, l):
+ 1. conventional_cell: the cell the indices refer to;
+ 2. primitive_miller: the same plane, with indices on the primitive vectors;
+ 3. lattice_basis: three integer vectors on the primitive cell, two in the
+    plane and one (w) with w . p = 1, i.e. one plane spacing above it
+    (the extended-Euclid algorithm of ase.build.general_surface);
+ 4. gauss_reduce + canonical_basis: the two shortest in-plane vectors (section 6),
+    angle 90-120 degrees, u x v along +G_hkl;
+ 5. orient: the oriented bulk cell (u, v, w), its planes (find_planes), their
+    types and stacking letters (section 8), the terminations (section 9);
+ 6. build_slab: N layers from a termination, c perpendicular, vacuum, centred,
+    rotated so that u is along x and the surface normal along z; supercell;
+ 7. check_slab: the checks of section 7 on the result (a failure is a bug of
+    XSurf, not an error of the input);
+ 8. rattle (supercell, section 11), kpoint_grids (PLAN.md, section 2).
+
+Who uses this module: planned, workflow.py (build_slab, oriented_bulk,
+kpoint_grids, rattle) and output.py (report); today cli.cmd_show (report).
+"""
+
+from dataclasses import dataclass
+from fractions import Fraction
+from math import ceil, gcd
+
+import numpy as np
+import spglib
+import spglib.error
+from ase import Atoms
+from ase.build.general_surface import ext_gcd
+from ase.cell import Cell
+
+from .config import ConfigError
+from .kpoints import check_grid, reciprocal_vectors
+from .lattice import CENTRING, PRIMITIVE, conventional_parameters, volume
+from .structure import build_atoms
+
+# Two atoms are in the same plane if their heights differ by less than this (Angstrom).
+PLANE_TOL = 0.01
+# Two lateral positions (fractions of u, v) are the same if they differ by less than this.
+SITE_TOL = 1e-3
+# Integer coefficients, orthogonality, lengths: numerical noise allowed (Angstrom-like units).
+LATTICE_TOL = 1e-6
+# Seed of the random displacements of rattle: fixed, so that the replay of the
+# daemon writes the same input every time (docs/slab_generation.md, section 11).
+RATTLE_SEED = 20261214
+LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+# spglib >= 2.5: errors as exceptions (SpglibError), not a None result; the
+# old behaviour is deprecated. face_exchange catches the exception.
+spglib.error.OLD_ERROR_HANDLING = False
+# Most primitive periods searched for the stacking period (find_stacking): fcc(111)
+# repeats after 3, fcc(100) after 2; high-index faces may need many more.
+MAX_STACKING = 24
+
+
+# ------------------------------------------------------------ 1-2. the plane
+
+def conventional_cell(structure):
+    """The cell on which the Miller indices are given: the conventional cell
+    of the lattice (lattice.conventional_parameters, the same orientation as
+    lattice.primitive_vectors, so primitive = CENTRING @ conventional), or the
+    user's cell_vectors. Rows, Angstrom. Used by orient and check_slab."""
+    if structure.cell_vectors is not None:
+        return np.array(structure.cell_vectors, float)
+    return Cell.fromcellpar(conventional_parameters(structure.bravais, structure.parameters)).array
+
+
+def plane_normal(conventional, hkl):
+    """G_hkl = h b1 + k b2 + l b3, with b the reciprocal vectors of the
+    conventional cell (2 pi included), 1/Angstrom. Used by orient and check_slab."""
+    return np.asarray(hkl, float) @ reciprocal_vectors(conventional)
+
+
+def primitive_miller(hkl, conventional, primitive):
+    """The indices of the same planes on the primitive vectors, as coprime
+    integers. With T = primitive @ conventional^-1 (rows: each primitive vector
+    as a combination of the conventional ones), a_prim_i . G = 2 pi (T @ hkl)_i,
+    so p is proportional to T @ hkl. T has rational entries (halves for the
+    centred lattices): Fraction makes them exact, the common denominator and the
+    gcd make p the smallest integer vector in the same direction (same sign: the
+    top face stays (hkl)). Used by orient."""
+    t = primitive @ np.linalg.inv(conventional)
+    values = [Fraction(float(x)).limit_denominator(1000) for x in t @ np.asarray(hkl, float)]
+    denominator = int(np.lcm.reduce([f.denominator for f in values]))
+    integers = [int(f * denominator) for f in values]
+    divisor = gcd(gcd(integers[0], integers[1]), integers[2])
+    return tuple(n // divisor for n in integers)
+
+
+# ------------------------------------------------------------- 3. the lattice
+
+def lattice_basis(p, primitive):
+    """Three integer vectors (rows of coefficients on the primitive vectors):
+    c1, c2 in the plane (c . p = 0) and c3 with c3 . p = 1, a basis of the
+    lattice (|det| = 1). The algorithm of ase.build.general_surface.build
+    (extended Euclid, ext_gcd(a, b) = (x, y) with a x + b y = gcd(a, b)):
+    - c1 = (g, -p' h, -q h) with g = p' k + q l = gcd(k, l), and c2 = (0, l, -k)/g
+      are orthogonal to p = (h, k, l) by construction;
+    - c3 = (b, a p', a q) with a g + b h = gcd(g, h) = 1 gives c3 . p = 1;
+    - the choice of p', q (shifted by multiples of (l, -k)) makes c1 as
+      perpendicular to c2 as possible (only cosmetics: gauss_reduce follows).
+    Two fixes to ASE: one non-zero index is treated apart (ext_gcd(0, 0)), and
+    c3 is turned when ext_gcd returns gcd = -1 (h < 0): c3 . p = +1 always.
+    Checked on every coprime p with indices in -7..7 (tests/test_slab.py).
+    Used by orient."""
+    h, k, l = p
+    nonzero = [i for i in range(3) if p[i] != 0]
+    if len(nonzero) == 1:
+        i = nonzero[0]
+        others = [j for j in range(3) if j != i]
+        unit = np.eye(3, dtype=int)
+        return unit[others[0]], unit[others[1]], unit[i] * int(np.sign(p[i]))
+    a1, a2, a3 = primitive
+    pp, q = ext_gcd(k, l)
+    k1 = np.dot(pp * (k * a1 - h * a2) + q * (l * a1 - h * a3), l * a2 - k * a3)
+    k2 = np.dot(l * (k * a1 - h * a2) - k * (l * a1 - h * a3), l * a2 - k * a3)
+    if abs(k2) > LATTICE_TOL:
+        i = -int(round(k1 / k2))
+        pp, q = pp + i * l, q - i * k
+    a, b = ext_gcd(pp * k + q * l, h)
+    c1 = np.array((pp * k + q * l, -pp * h, -q * h))
+    c2 = np.array((0, l, -k)) // abs(gcd(l, k))
+    c3 = np.array((b, a * pp, a * q))
+    if c3 @ np.array(p) < 0:
+        c3 = -c3
+    return c1, c2, c3
+
+
+def gauss_reduce(cu, cv, primitive):
+    """Lagrange-Gauss reduction (docs/slab_generation.md, section 6) of the 2D
+    lattice spanned by cu, cv (integer coefficients on the primitive vectors):
+      1. |u| <= |v|;  2. v <- v - m u, m = round(u . v / u . u);
+      3. if now |v| < |u|, swap and go back to 2; otherwise stop.
+    The result: u the shortest lattice vector of the plane, v the shortest one
+    not parallel to u, 60 <= angle <= 120 degrees. Working on the integer
+    coefficients keeps the vectors exactly on the lattice. Used by orient."""
+    def length2(c):
+        x = c @ primitive
+        return x @ x
+    cu, cv = np.array(cu), np.array(cv)
+    if length2(cu) > length2(cv):
+        cu, cv = cv, cu
+    while True:
+        u, v = cu @ primitive, cv @ primitive
+        m = int(np.floor(u @ v / (u @ u) + 0.5))      # nearest integer (ties: up)
+        cv = cv - m * cu
+        if length2(cv) < length2(cu) * (1 - 1e-12):
+            cu, cv = cv, cu
+        else:
+            return cu, cv
+
+
+def canonical_basis(cu, cv, primitive, normal):
+    """The convention of XSurf (the user's, 2026-12-14): after gauss_reduce the
+    angle is 60-120 degrees; if it is below 90 (u . v > 0), v -> -v gives
+    180 - angle, so 90-120 (hexagonal nets: 120, as ibrav = 4 of pw.x).
+    Then, if u x v points against the normal G_hkl, u and v are swapped (the
+    angle stays): the top face is (hkl). Used by orient."""
+    u, v = cu @ primitive, cv @ primitive
+    if u @ v > LATTICE_TOL * (u @ u):
+        cv = -cv
+        v = -v
+    if np.cross(u, v) @ normal < 0:
+        cu, cv = cv, cu
+    return cu, cv
+
+
+# ---------------------------------------------- 5. oriented cell, planes, stacking
+
+@dataclass(frozen=True)
+class Plane:
+    """An atomic plane of the oriented bulk cell (one period along w).
+    Made by find_planes; read by build_slab and report."""
+    index: int             # 0, 1, ... from the bottom of the period
+    height: float          # Angstrom above the bottom of the period (along the normal)
+    atoms: tuple           # ((symbol, x, y), ...): lateral positions in fractions of u, v, mod 1
+    kind: int              # 0, 1, ...: same kind = same motif up to an in-plane translation
+    letter: str            # A, B, C, ...: lateral position of the motif (the stacking)
+
+    @property
+    def composition(self):
+        """e.g. "Au" or "ClNa": the atoms of the plane in the 1x1 cell."""
+        symbols = [s for s, _, _ in self.atoms]
+        return "".join(f"{s}{symbols.count(s) if symbols.count(s) > 1 else ''}"
+                       for s in sorted(set(symbols)))
+
+
+@dataclass(frozen=True)
+class Oriented:
+    """The bulk described in a cell with two vectors in the plane (section 5).
+    Made by orient; used by build_slab, oriented_bulk, check_slab, report."""
+    hkl: tuple             # the user's indices (conventional cell)
+    p: tuple               # the same plane on the primitive cell
+    primitive: np.ndarray  # bulk primitive vectors (rows, Angstrom, user's frame)
+    coefficients: np.ndarray  # rows cu, cv, cw: integer coefficients on `primitive`
+    normal: np.ndarray     # unit vector along G_hkl (user's frame)
+    spacing: float         # w . normal = V_prim / A: one period along the normal, Angstrom
+    symbols: tuple         # the atoms of the basis ...
+    fractions: np.ndarray  # ... in fractions of (u, v, w); the third may be slightly < 0 (a plane at 0)
+    plane_of_atom: tuple   # plane index of each atom (in `planes`)
+    planes: tuple          # Plane of ONE period (w), from the bottom: what a layer and a termination count
+    stacking: tuple        # Plane of the stacking period (repeats periods, letters A, B, C...)
+    repeats: int | None    # periods in the stacking period (fcc(111): 3); None: > MAX_STACKING
+    rotation: np.ndarray   # rows e1, e2, e3: u along x, the normal along z (build_slab)
+
+    @property
+    def vectors(self):
+        """u, v, w (rows, Angstrom, user's frame)."""
+        return self.coefficients @ self.primitive
+
+    @property
+    def area(self):
+        """|u x v|, Angstrom^2: the area of the 1x1 surface cell."""
+        u, v, _ = self.vectors
+        return float(np.linalg.norm(np.cross(u, v)))
+
+    @property
+    def gamma(self):
+        """Angle between u and v, degrees."""
+        u, v, _ = self.vectors
+        return float(np.degrees(np.arccos(u @ v / np.linalg.norm(u) / np.linalg.norm(v))))
+
+
+def _wrap(x):
+    """x mod 1, with values within SITE_TOL of 1 taken as 0 (noise)."""
+    x = np.mod(x, 1.0)
+    return np.where(x > 1 - SITE_TOL, 0.0, x)
+
+
+def _motif(atoms):
+    """Sorted, rounded ((symbol, x, y), ...) mod 1: the exact lateral motif of a plane."""
+    return tuple(sorted((s, round(float(_wrap(x)), 4) % 1.0, round(float(_wrap(y)), 4) % 1.0)
+                        for s, x, y in atoms))
+
+
+def _canonical(atoms):
+    """(key, anchor) of a plane: the motif translated so that one atom of the
+    first species (alphabetical) is at (0, 0), the smallest of these choices
+    (key); anchor = the position of that atom. Two planes have the same key iff
+    they are the same motif up to an in-plane translation (the same kind), and
+    the anchor tells where the motif sits (its stacking letter). Used by find_planes."""
+    first = min(s for s, _, _ in atoms)
+    best = None
+    for s0, x0, y0 in atoms:
+        if s0 != first:
+            continue
+        key = _motif([(s, x - x0, y - y0) for s, x, y in atoms])
+        anchor = (round(float(_wrap(x0)), 4) % 1.0, round(float(_wrap(y0)), 4) % 1.0)
+        if best is None or (key, anchor) < best:
+            best = (key, anchor)
+    return best
+
+
+def _same_site(a, b):
+    """Two lateral positions (fractions) are the same modulo the 2D lattice."""
+    d = np.subtract(a, b)
+    d -= np.round(d)
+    return bool(np.all(np.abs(d) < SITE_TOL))
+
+
+def one_period(fractions, spacing):
+    """The fractions of the basis atoms on (u, v, w) with the third in one
+    period: f3 mod 1, and a plane just below the top of the period moved to
+    the bottom (f3 - 1, slightly negative), so that every plane is found once.
+    Used by orient."""
+    fractions = np.array(fractions, float)
+    fractions[:, 2] = np.mod(fractions[:, 2], 1.0)
+    fractions[fractions[:, 2] * spacing > spacing - PLANE_TOL, 2] -= 1.0
+    return fractions
+
+
+def find_stacking(w_lateral):
+    """The stacking period in primitive periods: the smallest m with m times
+    the lateral shift of w a lattice vector of the plane (m w_lateral integer),
+    i.e. after m periods the planes are back above the first one.
+    fcc(111): w_lateral = (1/3, 2/3) -> 3 (ABC); fcc(100): 2 (AB).
+    None if m > MAX_STACKING. Used by orient."""
+    for m in range(1, MAX_STACKING + 1):
+        x = m * np.asarray(w_lateral)
+        if np.all(np.abs(x - np.round(x)) < SITE_TOL):
+            return m
+    return None
+
+
+def _letter(n):
+    """A, B, ..., Z, then A1, B1, ... (high-index faces have many lateral sites)."""
+    return LETTERS[n % 26] + (str(n // 26) if n >= 26 else "")
+
+
+def find_planes(symbols, fractions, w_lateral, spacing):
+    """The atomic planes of the atoms given (section 8).
+
+    symbols, fractions: the atoms, fractions (f1, f2, f3) of (u, v, w), f3
+    from one_period (+ j for the copies in period j);
+    w_lateral: the in-plane part of w in fractions of (u, v);
+    spacing: w . normal (Angstrom).
+    Heights z = f3 * spacing; atoms closer than PLANE_TOL in z are one plane.
+    Lateral position of an atom: (f1 + f3 a, f2 + f3 b) mod 1, with
+    w_lateral = (a, b). Kind: by _canonical key; letter: by anchor position,
+    letters in order of first appearance from the bottom.
+    Returns (plane index of each atom, planes). Used by orient."""
+    fractions = np.asarray(fractions, float)
+    order = np.argsort(fractions[:, 2])
+    groups, last = [], None
+    for i in order:
+        z = fractions[i, 2] * spacing
+        if last is None or z - last > PLANE_TOL:
+            groups.append([])
+        groups[-1].append(i)
+        last = z
+    plane_of_atom = [0] * len(symbols)
+    planes, keys, anchors = [], [], []
+    for index, group in enumerate(groups):
+        atoms = []
+        for i in group:
+            plane_of_atom[i] = index
+            f1, f2, f3 = fractions[i]
+            atoms.append((symbols[i], f1 + f3 * w_lateral[0], f2 + f3 * w_lateral[1]))
+        key, anchor = _canonical(atoms)
+        kind = keys.index(key) if key in keys else len(keys)
+        if kind == len(keys):
+            keys.append(key)
+        letter = next((_letter(j) for j, a in enumerate(anchors) if _same_site(a, anchor)), None)
+        if letter is None:
+            letter = _letter(len(anchors))
+            anchors.append(anchor)
+        height = float(np.mean([fractions[i, 2] for i in group]) * spacing)
+        planes.append(Plane(index, height, _motif(atoms), kind, letter))
+    return tuple(plane_of_atom), tuple(planes)
+
+
+def orient(structure, hkl):
+    """The oriented bulk cell of surface hkl (steps 1-5 of the module docstring).
+    Used by build_slab, oriented_bulk and cli.cmd_show (through report)."""
+    bulk = build_atoms(structure)
+    primitive = bulk.cell.array
+    conventional = conventional_cell(structure)
+    normal_g = plane_normal(conventional, hkl)
+    normal = normal_g / np.linalg.norm(normal_g)
+    p = primitive_miller(hkl, conventional, primitive)
+    c1, c2, c3 = lattice_basis(p, primitive)
+    cu, cv = canonical_basis(*gauss_reduce(c1, c2, primitive), primitive, normal_g)
+    u, v = cu @ primitive, cv @ primitive
+    # w: the out-of-plane vector, with its in-plane part made as short as
+    # possible (subtract the nearest lattice vector of the plane): the same
+    # lattice, a less skewed cell
+    w = c3 @ primitive
+    lateral = np.linalg.lstsq(np.array([u, v]).T, w - (w @ normal) * normal, rcond=None)[0]
+    cw = c3 - int(np.floor(lateral[0] + 0.5)) * cu - int(np.floor(lateral[1] + 0.5)) * cv
+    coefficients = np.array([cu, cv, cw])
+    vectors = coefficients @ primitive
+    w = vectors[2]
+    spacing = float(w @ normal)
+    w_lateral = np.linalg.lstsq(np.array([u, v]).T, w - spacing * normal, rcond=None)[0]
+    symbols = bulk.get_chemical_symbols()
+    fractions = one_period(bulk.positions @ np.linalg.inv(vectors), spacing)
+    # the stacking: the atoms of `repeats` periods (copies shifted by w); the
+    # planes of the first period are the first ones, with the same letters
+    repeats = find_stacking(w_lateral)
+    m = repeats or MAX_STACKING
+    copies = np.concatenate([fractions + [0.0, 0.0, j] for j in range(m)])
+    plane_of_copy, stacking = find_planes(symbols * m, copies, w_lateral, spacing)
+    n_basis = len(symbols)
+    plane_of_atom = plane_of_copy[:n_basis]
+    planes = stacking[:max(plane_of_atom) + 1]
+    e1 = u / np.linalg.norm(u)
+    rotation = np.array([e1, np.cross(normal, e1), normal])
+    return Oriented(tuple(hkl), p, primitive, coefficients, normal, spacing, tuple(symbols),
+                    fractions, plane_of_atom, planes, stacking, repeats, rotation)
+
+
+# ------------------------------------------------- terminations and layers (section 9)
+
+def _sequence(oriented, start):
+    """(kind, spacing to the next plane) of the planes of one period from `start`."""
+    planes = oriented.planes
+    n = len(planes)
+    out = []
+    for j in range(n):
+        a = planes[(start + j) % n]
+        b = planes[(start + j + 1) % n]
+        gap = b.height - a.height + (oriented.spacing if (start + j + 1) % n == 0 else 0.0)
+        if n == 1:
+            gap = oriented.spacing
+        out.append((a.kind, round(gap, 3)))
+    return tuple(out)
+
+
+def terminations(oriented):
+    """The distinct terminations: lists of equivalent plane indices. Two
+    starting planes are equivalent if the slab grows the same way from both:
+    the same kinds of planes at the same distances (letters are ignored: a
+    lateral translation does not change the surface). Used by report and layer_planes."""
+    groups = {}
+    for start in range(len(oriented.planes)):
+        groups.setdefault(_sequence(oriented, start), []).append(start)
+    return list(groups.values())
+
+
+def _counts(symbols):
+    out = {}
+    for s in symbols:
+        out[s] = out.get(s, 0) + 1
+    return out
+
+
+def layer_planes(oriented, termination):
+    """How many consecutive planes, from `termination`, make one layer: the
+    smallest block with the bulk composition (counts proportional to the
+    bulk's). An element: 1. Used by build_slab and report."""
+    n = len(oriented.planes)
+    if not 0 <= termination < n:
+        raise ConfigError(f"surface.termination = {termination}: the planes of one period are "
+                          f"0..{n - 1}; see `XSurf show`")
+    bulk = _counts(oriented.symbols)
+    total_bulk = sum(bulk.values())
+    block = {}
+    for k in range(1, n + 1):
+        plane = oriented.planes[(termination + k - 1) % n]
+        for s, _, _ in plane.atoms:
+            block[s] = block.get(s, 0) + 1
+        total = sum(block.values())
+        if set(block) == set(bulk) and all(block[s] * total_bulk == bulk[s] * total for s in bulk):
+            return k
+    return n                                      # not reached: a whole period is the bulk
+
+
+# ------------------------------------------------------------ 6. the slab
+
+def build_slab(oriented, termination, n_layers, vacuum, supercell=(1, 1)):
+    """The slab: n_layers layers (layer_planes planes each) from plane
+    `termination` of the period, `vacuum` Angstrom between the outermost atoms
+    of two images, centred in c. Frame: u along x, the normal along z (rotation
+    of Oriented), c = (0, 0, thickness + vacuum). Atoms tagged with their plane,
+    1 = bottom. supercell (s1, s2): the 1x1 repeated. Checked by check_slab
+    (RuntimeError if a check fails). info: hkl, termination, layers, planes per
+    layer, vacuum, supercell, rotation, shift (z added to centre the slab).
+    Used by cli.cmd_show; planned: workflow.py."""
+    if n_layers < 1 or vacuum < 0:
+        raise ConfigError(f"a slab needs at least 1 layer and vacuum >= 0 (got {n_layers}, {vacuum})")
+    per_layer = layer_planes(oriented, termination)
+    n_planes = len(oriented.planes)
+    vectors = oriented.vectors
+    symbols, positions, tags = [], [], []
+    for j in range(n_layers * per_layer):
+        period, plane = divmod(termination + j, n_planes)
+        for i, s in enumerate(oriented.symbols):
+            if oriented.plane_of_atom[i] == plane:
+                f = oriented.fractions[i] + np.array([0.0, 0.0, period])
+                symbols.append(s)
+                positions.append(f @ vectors)
+                tags.append(j + 1)
+    rotation = oriented.rotation
+    positions = np.array(positions) @ rotation.T
+    u, v = vectors[0] @ rotation.T, vectors[1] @ rotation.T
+    z = positions[:, 2]
+    thickness = float(z.max() - z.min())
+    c = thickness + vacuum
+    shift = c / 2 - (z.max() + z.min()) / 2
+    positions[:, 2] += shift
+    cell = np.array([u, v, [0.0, 0.0, c]])
+    cell[np.abs(cell) < 1e-12] = 0.0
+    slab = Atoms(symbols, positions=positions, cell=cell, pbc=True, tags=tags)
+    slab.wrap()
+    slab.info.update(hkl=oriented.hkl, termination=termination, layers=n_layers,
+                     planes_per_layer=per_layer, vacuum=float(vacuum), supercell=(1, 1),
+                     rotation=rotation, shift=float(shift))
+    problems = [f"{name}: {detail}" for name, ok, detail in check_slab(slab, oriented) if not ok]
+    if problems:
+        raise RuntimeError("XSurf bug, the slab fails its checks: " + "; ".join(problems))
+    if tuple(supercell) != (1, 1):
+        slab = repeat(slab, supercell)
+    return slab
+
+
+def repeat(slab, supercell):
+    """The slab repeated s1 x s2 in the plane (tags and info kept)."""
+    s1, s2 = supercell
+    big = slab.repeat((s1, s2, 1))
+    big.info.update(slab.info, supercell=(s1, s2))
+    return big
+
+
+def oriented_bulk(oriented):
+    """The oriented bulk cell (u, v, w), rotated as the slab (u along x, the
+    normal along z; w oblique), with the atoms of the basis: the bulk reference
+    of the surface energy (docs/surface_energy.md, section 2).
+    Planned: used by workflow.py (step 0_bulk)."""
+    rotation = oriented.rotation
+    cell = oriented.vectors @ rotation.T
+    cell[np.abs(cell) < 1e-12] = 0.0
+    atoms = Atoms(oriented.symbols, scaled_positions=np.mod(oriented.fractions, 1.0),
+                  cell=cell, pbc=True)
+    atoms.info.update(hkl=oriented.hkl, rotation=rotation)
+    return atoms
+
+
+# ------------------------------------------------------------ 7. the checks
+
+def check_slab(slab, oriented):
+    """The checks of docs/slab_generation.md, section 7, on a 1x1 slab not yet
+    relaxed nor rattled. Returns [(name, passed, detail), ...]. Independent of
+    how the slab was made: only the user's bulk (oriented.primitive, symbols,
+    the conventional cell through G_hkl) and the slab itself.
+    Used by build_slab (raises on failure) and report."""
+    out = []
+    rotation = slab.info["rotation"]
+    primitive = oriented.primitive
+    a1, a2, c = slab.cell.array
+    back = np.array([a1, a2]) @ rotation                  # u, v in the user's frame
+    normal_back = np.array([0.0, 0.0, 1.0]) @ rotation    # the slab's z in the user's frame
+    g = oriented.normal
+    # 1. normal: u x v along +G_hkl
+    cross = np.cross(back[0], back[1])
+    ok = np.allclose(cross / np.linalg.norm(cross), g, atol=1e-8) and np.allclose(normal_back, g, atol=1e-8)
+    out.append(("normal along +G_hkl", ok, f"n = {np.round(g, 4).tolist()}"))
+    # 2. u, v are lattice vectors in the plane
+    coefficients = back @ np.linalg.inv(primitive)
+    integer = np.allclose(coefficients, np.round(coefficients), atol=LATTICE_TOL)
+    in_plane = np.allclose(back @ g, 0, atol=LATTICE_TOL)
+    out.append(("u, v lattice vectors in the plane", bool(integer and in_plane),
+                f"coefficients {np.round(coefficients).astype(int).tolist()}"))
+    # 3. primitive surface cell: area = V_prim / d, d = 2 pi / |sum p_i b_i|
+    d = 2 * np.pi / np.linalg.norm(np.asarray(oriented.p, float) @ reciprocal_vectors(primitive))
+    area = float(np.linalg.norm(np.cross(a1, a2)))
+    expected = volume(primitive) / d
+    out.append(("1x1 cell is primitive", bool(abs(area - expected) < 1e-6 * expected),
+                f"area {area:.4f} A^2, V_prim/d = {expected:.4f} A^2, d = {d:.4f} A"))
+    # 4. c perpendicular, vacuum as asked
+    z = slab.positions[:, 2]
+    perpendicular = np.allclose(c[:2], 0, atol=LATTICE_TOL) and abs(a1[2]) < LATTICE_TOL and abs(a2[2]) < LATTICE_TOL
+    vacuum = c[2] - (z.max() - z.min())
+    out.append(("c perpendicular, vacuum", bool(perpendicular and abs(vacuum - slab.info["vacuum"]) < 1e-6),
+                f"vacuum {vacuum:.4f} A"))
+    # 5. atoms on bulk sites (up to one translation), bulk composition
+    basis = np.mod(build_frac(oriented), 1.0)
+    symbols = slab.get_chemical_symbols()
+    user = (slab.positions - [0, 0, slab.info["shift"]]) @ rotation
+    on_sites = False
+    for b0 in range(len(oriented.symbols)):
+        if oriented.symbols[b0] != symbols[0]:
+            continue
+        origin = user[0] - basis[b0] @ primitive
+        rel = (user - origin) @ np.linalg.inv(primitive)
+        on_sites = all(any(oriented.symbols[b] == s and _same_site3(rel[i], basis[b])
+                           for b in range(len(oriented.symbols)))
+                       for i, s in enumerate(symbols))
+        if on_sites:
+            break
+    bulk, mine = _counts(oriented.symbols), _counts(symbols)
+    ratio = sum(mine.values()) / sum(bulk.values())
+    stoichiometric = set(bulk) == set(mine) and all(abs(mine[s] - ratio * bulk[s]) < 1e-9 for s in bulk)
+    out.append(("atoms on bulk sites, bulk composition", bool(on_sites and stoichiometric),
+                f"{len(symbols)} atoms"))
+    # 6. the oriented cell is a basis of the lattice (|det| = 1)
+    det = round(abs(np.linalg.det(oriented.coefficients)))
+    out.append(("oriented cell (u, v, w) = a primitive cell", det == 1,
+                f"w . n = {oriented.spacing:.4f} A = d"))
+    return out
+
+
+def build_frac(oriented):
+    """Fractions of the basis atoms on the PRIMITIVE vectors (for check_slab)."""
+    positions = oriented.fractions @ oriented.vectors
+    return positions @ np.linalg.inv(oriented.primitive)
+
+
+def _same_site3(a, b):
+    d = np.asarray(a) - np.asarray(b)
+    d -= np.round(d)
+    return bool(np.all(np.abs(d) < 1e-5))
+
+
+# ------------------------------------------------------------ 8. symmetry, rattle, k
+
+def face_exchange(slab, symprec=1e-3):
+    """A symmetry operation of the slab that exchanges its two faces (rotation
+    with z -> -z: an inversion, a mirror parallel to the surface or a 2-fold
+    axis in the plane), from spglib, as (R, t): R Cartesian 3x3, t fractional.
+    None if the two faces are not equivalent (then sigma from the slab is the
+    average of two different faces: a note in the results).
+    Used by rattle and report."""
+    lattice = slab.cell.array
+    try:
+        dataset = spglib.get_symmetry((lattice, slab.get_scaled_positions(), slab.numbers),
+                                      symprec=symprec)
+    except spglib.error.SpglibError:
+        return None
+    to_cart = lattice.T                                  # columns a1, a2, a3
+    for r, t in zip(dataset["rotations"], dataset["translations"]):
+        cartesian = to_cart @ r @ np.linalg.inv(to_cart)
+        if cartesian[2, 2] < -0.999:
+            return cartesian, t
+    return None
+
+
+def rattle(slab, amplitude, layers, seed=RATTLE_SEED):
+    """The slab (a supercell) with the atoms of the outer `layers` layers of
+    each face displaced at random (|d| <= amplitude, Angstrom), the same way on
+    the two faces (docs/slab_generation.md, section 11). Returns
+    (new slab, symmetric?). Planned: used by workflow.py (step 4_super).
+
+    - Layers per face: min(layers, N // 2), at least 1 (N = 1: the only layer).
+    - Random vectors from a fixed seed: the same result at every replay.
+    - With a face-exchange operation S (r -> R r + tau, face_exchange): S is
+      in general NOT an involution in a supercell (a glide S of the 1x1 cell
+      gives S^2 = a translation of the 1x1, which is not one of the
+      supercell), so the atoms are taken orbit by orbit: i, S i, S^2 i, ...,
+      back to i after m steps. Displacements d_n = R^n d_0 on the orbit make
+      the displaced slab symmetric under S:
+          S(r_n + d_n) = r_(n+1) + R d_n = r_(n+1) + d_(n+1);
+      the orbit closes only if R^m d_0 = d_0, so d_0 is a random vector
+      projected on the vectors fixed by R^m: the average of (R^m)^k d over
+      k = 0..q-1, with q the order of R^m (R is orthogonal, R^q = 1).
+      m = 1 (an atom mapped onto itself) gives (d + R d) / 2.
+    - Without S (faces not equivalent), the bottom atoms get their own random d.
+    """
+    n_layers = slab.info["layers"]
+    per_layer = slab.info["planes_per_layer"]
+    total = n_layers * per_layer
+    k = max(1, min(layers, n_layers // 2)) * per_layer
+    tags = slab.get_tags()
+    top = [i for i, t in enumerate(tags) if t > total - k]
+    bottom = [i for i, t in enumerate(tags) if t <= k]
+    rng = np.random.default_rng(seed)
+
+    def random_vector():
+        direction = rng.normal(size=3)
+        return direction / np.linalg.norm(direction) * amplitude * rng.random() ** (1 / 3)
+
+    operation = face_exchange(slab)
+    displacement = np.zeros((len(slab), 3))
+    done = set()
+    frac = slab.get_scaled_positions()
+    if operation is not None:
+        r_cart, tau = operation
+        r_frac = np.linalg.inv(slab.cell.array.T) @ r_cart @ slab.cell.array.T
+
+        def image(i):
+            target = r_frac @ frac[i] + tau
+            return next(j for j in range(len(slab))
+                        if slab.numbers[j] == slab.numbers[i] and _same_site3(frac[j], target))
+
+    for i in top:
+        if i in done:
+            continue
+        d = random_vector()
+        if operation is None:
+            displacement[i] = d
+            done.add(i)
+            continue
+        orbit = [i]
+        while (j := image(orbit[-1])) != i:
+            orbit.append(j)
+        power = np.linalg.matrix_power(r_cart, len(orbit))
+        q = next(q for q in range(1, 13) if np.allclose(np.linalg.matrix_power(power, q), np.eye(3)))
+        d0 = np.mean([np.linalg.matrix_power(power, n) @ d for n in range(q)], axis=0)
+        for n, atom in enumerate(orbit):
+            displacement[atom] = np.linalg.matrix_power(r_cart, n) @ d0
+        done.update(orbit)
+    for i in bottom:
+        if i not in done:
+            displacement[i] = random_vector()
+    moved = slab.copy()
+    moved.positions = slab.positions + displacement
+    return moved, operation is not None
+
+
+def kpoint_grids(bulk_cell, bulk_grid, slab_cell, oriented_cell, supercell=(1, 1)):
+    """The k-point grids from the bulk one (PLAN.md, section 2):
+    dk = min_i |b_i| / N_i of the bulk (the finest spacing of the user's grid);
+    1x1 slab: N_i = ceil(|b_i| / dk) in the plane, rounded up to a multiple of
+    s_i, and 1 along z; supercell: N_i / s_i (exactly the same k-points folded
+    back); oriented bulk: the same N_1, N_2 (the cancellation of the in-plane
+    k-point error, docs/surface_energy.md, section 2) and N_3 = ceil(|b_3| / dk).
+    Returns (grid 1x1, grid supercell, grid oriented bulk, nosym of the
+    oriented bulk). The slab grid is checked with kpoints.check_grid. The cell
+    (u, v, w) of the oriented bulk keeps all the symmetries of the bulk lattice,
+    which may mix w with u and v (fcc(100): its grid (14, 14, 19) breaks them):
+    then the oriented bulk is computed with nosym = .true. (pw.x uses the whole
+    grid, correct for any grid), instead of changing the in-plane numbers.
+    Used by cli.cmd_show; planned: workflow.py."""
+    dk = float(np.min(np.linalg.norm(reciprocal_vectors(bulk_cell), axis=1) / np.array(bulk_grid)))
+    b_slab = np.linalg.norm(reciprocal_vectors(slab_cell), axis=1)
+    s1, s2 = supercell
+    n1 = s1 * ceil(ceil(b_slab[0] / dk - 1e-9) / s1)
+    n2 = s2 * ceil(ceil(b_slab[1] / dk - 1e-9) / s2)
+    n3 = ceil(np.linalg.norm(reciprocal_vectors(oriented_cell), axis=1)[2] / dk - 1e-9)
+    one, big, bulk = (n1, n2, 1), (n1 // s1, n2 // s2, 1), (n1, n2, n3)
+    check_grid(slab_cell, one)
+    try:
+        check_grid(oriented_cell, bulk)
+        nosym = False
+    except ConfigError:
+        nosym = True
+    return one, big, bulk, nosym
+
+
+def report(oriented, slab):
+    """The text printed by `XSurf show` (cli.cmd_show; planned: also in the
+    results file, output.py): vectors, checks, planes and stacking,
+    terminations, symmetry of the slab."""
+    u, v, w = oriented.vectors
+    lines = [f"Surface {oriented.hkl} (conventional cell); on the primitive cell {oriented.p}",
+             f"  u = {np.round(u, 4).tolist()}  |u| = {np.linalg.norm(u):.4f} A",
+             f"  v = {np.round(v, 4).tolist()}  |v| = {np.linalg.norm(v):.4f} A",
+             f"  angle(u, v) = {oriented.gamma:.2f} deg, area = {oriented.area:.4f} A^2",
+             f"  w = {np.round(w, 4).tolist()}  w . n = {oriented.spacing:.4f} A (one period)",
+             "", f"Planes of the stacking period ({len(oriented.stacking)} planes, "
+             + (f"{oriented.repeats} x w" if oriented.repeats else
+                f"the stacking does not repeat within {MAX_STACKING} x w") + "), from the bottom;",
+             f"  the first {len(oriented.planes)} are one period of w (index = termination):",
+             "  index  height(A)  spacing(A)  kind  letter  composition  atoms (x, y in u, v)"]
+    planes = oriented.stacking
+    period = len(planes) * oriented.spacing / len(oriented.planes)
+    for j, plane in enumerate(planes):
+        nxt = planes[(j + 1) % len(planes)].height + (period if j + 1 == len(planes) else 0)
+        atoms = ", ".join(f"{s}({x:.3f},{y:.3f})" for s, x, y in plane.atoms)
+        lines.append(f"  {plane.index:5d}  {plane.height:9.4f}  {nxt - plane.height:10.4f}  "
+                     f"{plane.kind:4d}  {plane.letter:>6}  {plane.composition:>11}  {atoms}")
+    lines.append("  stacking: " + " ".join(p.letter for p in planes))
+    lines.append("  inequivalent planes (kinds): " + "; ".join(
+        f"kind {k}: {next(p.composition for p in planes if p.kind == k)}"
+        for k in sorted({p.kind for p in planes})))
+    groups = terminations(oriented)
+    lines += ["", "Terminations (equivalent starting planes grouped): "
+              + "; ".join(str(g) for g in groups)]
+    lines += ["", f"Slab: {slab.info['layers']} layers x {slab.info['planes_per_layer']} plane(s), "
+              f"vacuum {slab.info['vacuum']:.2f} A, termination {slab.info['termination']}, "
+              f"{len(slab)} atoms, c = {slab.cell[2, 2]:.4f} A"]
+    one = slab if slab.info["supercell"] == (1, 1) else None
+    if one is not None:
+        lines.append("Checks:")
+        lines += [f"  [{'ok' if ok else 'FAILED'}] {name}: {detail}"
+                  for name, ok, detail in check_slab(slab, oriented)]
+    symmetric = face_exchange(slab) is not None
+    lines.append("Faces equivalent (face-exchange symmetry): " + ("yes" if symmetric else
+                 "NO: sigma would be the average of two different faces"))
+    return "\n".join(lines)

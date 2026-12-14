@@ -1,0 +1,58 @@
+"""Tests of XSurf/qe_input.py: the names and the text of the pw.x inputs of a
+slab (relax) and of the oriented bulk (scf)."""
+
+import pytest
+import yaml
+
+from XSurf.config import load_config
+from XSurf.qe_input import calculation_name, miller_text, pw_input
+from XSurf.slab import build_slab, kpoint_grids, orient, oriented_bulk
+from XSurf.structure import build_atoms
+
+from test_config import BASE
+
+
+@pytest.fixture
+def config(tmp_path):
+    (tmp_path / "Au.upf").write_text("fake")
+    path = tmp_path / "Au.yaml"
+    path.write_text(yaml.safe_dump({**BASE, "starting_magnetization": {"Au": 0.1},
+                                    "spin": "noncollinear",
+                                    "qe": {"system": {"degauss": 0.01}}}))
+    return load_config(path)
+
+
+def test_names(config):
+    assert miller_text((1, -1, 0)) == "1m10"
+    assert calculation_name(config, "relax", (16, 16, 1), 7, 12.0) == \
+        "Au_111_t0_N_7_vac_12_1x1_k_16_16_1_relax"
+    assert calculation_name(config, "relax", (8, 8, 1), 7, 12.5, (2, 2)) == \
+        "Au_111_t0_N_7_vac_12.5_2x2_k_8_8_1_relax"
+    assert calculation_name(config, "scf", (16, 16, 16)) == "Au_111_bulk_k_16_16_16"
+    with pytest.raises(ValueError):
+        calculation_name(config, "vc-relax", (1, 1, 1))
+
+
+def test_slab_relax_input(config):
+    oriented = orient(config.structure, (1, 1, 1))
+    slab = build_slab(oriented, 0, 4, 10.0)
+    text = pw_input(config, slab, (16, 16, 1), "relax", "Au_slab")
+    # ASE writes every namelist, empty ones too (&CELL, &FCP, &RISM): check the keys
+    assert "calculation      = 'relax'" in text
+    assert "ion_dynamics     = 'bfgs'" in text and "cell_dynamics" not in text
+    assert "tstress" not in text                       # no pressure for a slab
+    assert "lspinorb         = .true." in text and "starting_magnetization(1) = 0.1" in text
+    assert "degauss          = 0.01" in text and "ecutrho          = 320.0" in text
+    assert "16 16 1  0 0 0" in text and "nosym" not in text
+
+
+def test_oriented_bulk_input(config):
+    oriented = orient(config.structure, (1, 0, 0))
+    bulk = oriented_bulk(oriented)
+    slab = build_slab(oriented, 0, 4, 10.0)
+    _, _, grid, nosym = kpoint_grids(build_atoms(config.structure).cell.array, config.kpoints,
+                                     slab.cell.array, bulk.cell.array)
+    text = pw_input(config, bulk, grid, "scf", "Au_bulk", nosym=nosym)
+    assert "calculation      = 'scf'" in text and "tstress          = .true." in text
+    assert "ion_dynamics" not in text and "etot_conv_thr" not in text
+    assert nosym and "nosym            = .true." in text      # fcc(100): (u, v, w) is cubic

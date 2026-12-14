@@ -1,0 +1,172 @@
+"""Tests of XSurf/config.py: what load_config reads, the few things it checks
+(what is needed, the bulk k-point grid), the defaults, the Miller indices, and
+that input_template.yaml, input_short.yaml and the example are read as intended.
+Adapted from XBulk's tests/test_config.py."""
+
+from pathlib import Path
+
+import pytest
+import yaml
+
+from XSurf.config import (DEFAULT_SIGMA_TOL, MAX_SECONDS_FRACTION, THRESHOLDS, ConfigError,
+                          load_config, miller_indices, walltime_seconds)
+from XSurf.qe_input import DEFAULTS
+
+ROOT = Path(__file__).parents[1]
+
+# A complete, small input; each test changes what it needs
+BASE = {
+    "structure": {"bravais": "fcc", "a": 4.08, "positions_crystal": [["Au", 0, 0, 0]]},
+    "pseudo_dir": ".", "pseudos": {"Au": "Au.upf"}, "dual": 4, "spin": "none",
+    "ecutwfc": 80, "kpoints": [12, 12, 12],
+    "surface": {"miller": [1, 1, 1]},
+    "convergence": {"layers": {"start": 3, "step": 1, "nstep": 4},
+                    "vacuum": {"start": 8, "step": 2, "nstep": 4}},
+    "cluster": "#!/bin/bash\n#SBATCH --time=01:00:00\npw.x -in $XSURF_NAME.pwi > $XSURF_NAME.pwo\n",
+    "outdir": "scratch",
+}
+
+
+@pytest.fixture
+def write(tmp_path):
+    """write(data, name) -> path of a YAML in tmp_path, next to a fake Au.upf
+    (load_config only checks that the file exists)."""
+    (tmp_path / "Au.upf").write_text("fake")
+
+    def _write(data, name="Au.yaml"):
+        path = tmp_path / name
+        path.write_text(yaml.safe_dump(data))
+        return path
+    return _write
+
+
+def test_base_input_and_defaults(write):
+    config = load_config(write(BASE))
+    assert config.prefix == "Au" and config.elements == ("Au",)
+    assert config.ecutwfc == 80 and config.kpoints == (12, 12, 12)
+    assert config.surface.miller == (1, 1, 1) and config.surface.termination == 0
+    assert config.surface.supercell == (1, 1)
+    assert (config.surface.rattle, config.surface.rattle_layers) == (0.05, 2)
+    assert config.layers.values == [3, 4, 5, 6, 7]
+    assert config.vacuum.values == [8, 10, 12, 14, 16] and config.vacuum.middle == 12
+    assert (config.sigma_tol, config.max_extra) == (DEFAULT_SIGMA_TOL, 10) == (5.0, 10)
+    assert config.bulk_modulus is None
+    assert config.thresholds == THRESHOLDS and config.qe == {}
+    assert config.run_folder == write(BASE).parent / "Au"
+    assert config.max_seconds == int(3600 * MAX_SECONDS_FRACTION)
+
+
+@pytest.mark.parametrize("missing", ["structure", "pseudos", "dual", "spin", "ecutwfc",
+                                     "kpoints", "surface", "convergence", "outdir", "cluster"])
+def test_required_entries(write, missing):
+    data = {k: v for k, v in BASE.items() if k != missing}
+    with pytest.raises(ConfigError, match=missing):
+        load_config(write(data))
+
+
+def test_sweeps_and_miller_required(write):
+    with pytest.raises(ConfigError, match="miller"):
+        load_config(write({**BASE, "surface": {"termination": 1}}))
+    with pytest.raises(ConfigError, match="vacuum"):
+        load_config(write({**BASE, "convergence": {"layers": BASE["convergence"]["layers"]}}))
+    with pytest.raises(ConfigError, match="nstep"):
+        load_config(write({**BASE, "convergence": {**BASE["convergence"],
+                                                   "layers": {"start": 3, "step": 1}}}))
+
+
+def test_pseudo_file_must_exist(write):
+    with pytest.raises(ConfigError, match="file not found"):
+        load_config(write({**BASE, "pseudos": {"Au": "missing.upf"}}))
+
+
+def test_spin_must_be_known(write):
+    with pytest.raises(ConfigError, match="spin"):
+        load_config(write({**BASE, "spin": "up"}))
+
+
+def test_bulk_grid_against_symmetry(write):
+    """The only check of values: the bulk grid respects the lattice symmetry."""
+    with pytest.raises(ConfigError, match="linked by symmetry"):
+        load_config(write({**BASE, "kpoints": [12, 12, 8]}))
+
+
+@pytest.mark.parametrize("given, expected", [
+    ([1, 1, 1], (1, 1, 1)), ([0, 0, 0, 1], (0, 0, 1)), ([1, 0, -1, 0], (1, 0, 0)),
+    ([1, 1, -2, 0], (1, 1, 0))])
+def test_miller_indices(given, expected):
+    assert miller_indices(given) == expected
+
+
+@pytest.mark.parametrize("given", [[1, 0, 0, 1], [0, 0, 0], [1, 1]])
+def test_wrong_miller_indices(given):
+    with pytest.raises(ConfigError, match="miller"):
+        miller_indices(given)
+
+
+def test_values_are_not_checked(write):
+    """A strange value is the user's business: read as it is."""
+    config = load_config(write({**BASE, "dual": 0.5, "qe": {"system": {"smearing": "nonsense"}},
+                                "surface": {"miller": [1, 1, 1], "termination": 7}}))
+    assert config.dual == 0.5 and config.qe == {"system": {"smearing": "nonsense"}}
+    assert config.surface.termination == 7           # slab.layer_planes stops on it
+
+
+def test_numbers_written_as_text(write):
+    config = load_config(write({**BASE, "thresholds": {"scf": {"conv_thr": "1e-9"}}}))
+    assert config.thresholds["scf"]["conv_thr"] == 1e-9
+    assert config.thresholds["relax"] == THRESHOLDS["relax"]
+
+
+@pytest.mark.parametrize("line, seconds", [
+    ("#SBATCH --time=02:00:00", 7200), ("#SBATCH --time=30", 1800),
+    ("#SBATCH --time=1-12", 129600), ("#SBATCH -t 2-00:00:10", 172810), ("# no time", None)])
+def test_walltime_seconds(line, seconds):
+    assert walltime_seconds(f"#!/bin/bash\n{line}\npw.x\n") == seconds
+
+
+# ----------------------------------------------------------- template, examples
+
+def filled_template():
+    """input_template.yaml with its empty physics entries filled."""
+    data = yaml.safe_load((ROOT / "input_template.yaml").read_text())
+    data["structure"].update(bravais="fcc", a=4.08, positions_crystal=[["Au", 0, 0, 0]])
+    data["surface"]["miller"] = [1, 1, 1]
+    data.update(pseudo_dir=".", pseudos={"Au": "Au.upf"}, dual=4, spin="none", ecutwfc=80,
+                kpoints=[12, 12, 12], outdir="scratch")
+    return data
+
+
+def test_template_as_written(write):
+    """Empty, the template says what is missing; filled, it is a valid input."""
+    empty = yaml.safe_load((ROOT / "input_template.yaml").read_text())
+    with pytest.raises(ConfigError, match="pseudo_dir, pseudos, dual, spin, ecutwfc, kpoints, outdir"):
+        load_config(write(empty))
+    config = load_config(write(filled_template()))
+    assert config.max_seconds == int(4 * 3600 * MAX_SECONDS_FRACTION)
+    assert "$XSURF_NAME.pwi" in config.cluster and config.vacuum.middle == 12
+
+
+def test_short_input_is_the_template():
+    """input_short.yaml has exactly the entries and values of input_template.yaml
+    (only the comments differ): a change to one must be made in the other."""
+    short = yaml.safe_load((ROOT / "input_short.yaml").read_text())
+    assert short == yaml.safe_load((ROOT / "input_template.yaml").read_text())
+
+
+def test_template_shows_the_defaults(write):
+    """The template's qe and thresholds sections are the defaults of the code
+    (qe_input.DEFAULTS, config.THRESHOLDS)."""
+    config = load_config(write(filled_template()))
+    assert config.thresholds == THRESHOLDS
+    without_restart = {k: v for k, v in DEFAULTS["control"].items() if k != "restart_mode"}
+    assert config.qe["control"] == without_restart
+    for namelist in ("system", "electrons", "ions"):
+        assert config.qe[namelist] == DEFAULTS[namelist], namelist
+
+
+def test_example(write):
+    data = yaml.safe_load((ROOT / "examples" / "Au_111.yaml").read_text())
+    data["pseudo_dir"] = "."                  # the fake Au.upf of the fixture
+    data["outdir"] = "scratch"
+    config = load_config(write(data, "Au_111.yaml"))
+    assert config.surface.miller == (1, 1, 1) and config.spin == "noncollinear"

@@ -1,0 +1,386 @@
+"""Read the YAML input file into a Config.
+
+Same rules as XBulk (decision of 2026-12-12, kept for XSurf on 2026-12-14): XSurf
+does NOT check the input. load_config only checks that everything NEEDED is there
+(the required entries, a pseudopotential file for every element, the Miller
+indices, the two sweeps) and that the user's bulk k-point grid respects the
+symmetry of the lattice (kpoints.check_grid). Everything else is read as it is.
+
+The constants and helpers marked "as XBulk" are copied from XBulk's config.py;
+what is new is the "surface" section, the two sweeps (layers, vacuum) and the
+tolerance on the surface energy.
+
+Who uses this module:
+- load_config: planned, the commands of cli.py (today `XSurf show`) and every beat of
+  the daemon
+- structure.build_atoms reads Config.structure; slab.py reads Config.surface;
+  qe_input.py reads most of Config
+- structure.py, kpoints.py and slab.py raise ConfigError
+
+An entry left empty in the YAML ("spin:" with nothing after it) counts as not
+given: an optional one gets its default, a required one is reported missing.
+This is what makes input_template.yaml usable as it is.
+"""
+
+import os
+import re
+from dataclasses import dataclass
+from pathlib import Path
+
+import yaml
+
+# ------------------------------------------------------------------- constants
+
+# Lattice name -> parameters the user gives (lengths in Angstrom, angles in
+# degrees), as XBulk. The same names are the keys of lattice.CENTRING.
+LATTICE_PARAMETERS = {
+    "sc": ("a",),
+    "bcc": ("a",),
+    "fcc": ("a",),
+    "tet": ("a", "c"),
+    "bct": ("a", "c"),
+    "ortho": ("a", "b", "c"),
+    "ortho_c": ("a", "b", "c"),
+    "ortho_bc": ("a", "b", "c"),
+    "ortho_fc": ("a", "b", "c"),
+    "hex": ("a", "c"),
+    "rhombo": ("a", "alpha"),
+    "mono": ("a", "b", "c", "beta"),
+    "mono_c": ("a", "b", "c", "beta"),
+    "tric": ("a", "b", "c", "alpha", "beta", "gamma"),
+}
+
+# Values of "spin" -> what qe_input writes in &SYSTEM, as XBulk.
+# noncollinear always includes spin-orbit (lspinorb).
+SPIN = {
+    "none": {},                                         # nspin = 1, pw.x default
+    "collinear": {"nspin": 2},
+    "noncollinear": {"noncolin": True, "lspinorb": True},
+}
+
+# The two ways to write the atoms, as XBulk: crystal coordinates of the
+# primitive cell, or Cartesian coordinates in Angstrom.
+POSITION_KEYS = {"positions_crystal": "crystal", "positions_angstrom": "angstrom"}
+
+# pw.x namelists of the "qe" section. No &CELL: XSurf never moves the cell
+# (every relax is at fixed cell: the vacuum and the in-plane bulk lattice are given).
+NAMELISTS = ("control", "system", "electrons", "ions")
+
+# Convergence thresholds of pw.x used when the "thresholds" section does not
+# give them (XBulk's values). qe_input puts each one in its namelist and only in
+# the calculations it concerns: scf -> every calculation; relax -> the relaxes.
+THRESHOLDS = {
+    "scf": {"conv_thr": 1.0e-10},                                  # Ry, &ELECTRONS
+    "relax": {"etot_conv_thr": 1.0e-4, "forc_conv_thr": 1.0e-3},   # Ry, Ry/bohr, &CONTROL
+}
+
+# pw.x's max_seconds = this fraction of the time of the job, as XBulk.
+MAX_SECONDS_FRACTION = 0.9
+
+# Defaults of the optional entries (written also in input_template.yaml).
+DEFAULT_SIGMA_TOL = 5.0        # meV per surface atom (user, 2026-12-14; docs/surface_energy.md 6)
+DEFAULT_MAX_EXTRA = 10         # points that may be added to a sweep, as XBulk
+DEFAULT_RATTLE = 0.05          # Angstrom, largest random displacement in the supercell
+DEFAULT_RATTLE_LAYERS = 2      # outer layers per face that are rattled (at most N // 2)
+
+
+class ConfigError(ValueError):
+    """Something needed is missing from the input (or the k-point grid breaks
+    the symmetry, or the termination does not exist). Raised here, in
+    structure.build_atoms, kpoints.check_grid and slab.py; the CLI shows its
+    message without a traceback."""
+
+
+# ------------------------------------------------------------- data containers
+# @dataclass writes __init__ from the list of fields; frozen=True forbids
+# changing a field by accident.
+
+@dataclass(frozen=True)
+class Structure:
+    """The bulk crystal, as XBulk. Made by _structure, used by
+    structure.build_atoms and slab.conventional_cell. Either bravais +
+    parameters are filled, or cell_vectors."""
+    bravais: str | None            # lattice name; None if cell_vectors is given
+    parameters: dict               # e.g. {"a": 4.08}; {} if cell_vectors is given
+    cell_vectors: tuple | None     # three rows, Angstrom
+    positions: tuple               # ((symbol, (x, y, z)), ...), in `units`
+    units: str = "crystal"         # "crystal" or "angstrom"; see POSITION_KEYS
+
+
+@dataclass(frozen=True)
+class Surface:
+    """The "surface" section. Used by slab.py (planned: workflow.py)."""
+    miller: tuple                  # (h, k, l) on the conventional cell (4 indices converted)
+    termination: int               # index of the plane where the slab starts (slab.terminations)
+    supercell: tuple               # (s1, s2): (1, 1) = the primitive 1x1 cell
+    rattle: float                  # Angstrom, supercell only
+    rattle_layers: int             # outer layers per face that are rattled
+
+
+@dataclass(frozen=True)
+class Sweep:
+    """A convergence sweep: value(i) = start + i * step, nstep + 1 points at
+    the start, then one more at a time (same step) while none is converged.
+    The layers are integers, the vacuum is in Angstrom."""
+    start: float
+    step: float
+    nstep: int
+
+    def value(self, i):
+        """Point number i (from 0); i may exceed nstep (added points)."""
+        return self.start + i * self.step
+
+    @property                      # sweep.values, without ()
+    def values(self):
+        """The nstep + 1 points of the initial sweep."""
+        return [self.value(i) for i in range(self.nstep + 1)]
+
+    @property
+    def middle(self):
+        """The point in the middle of the initial sweep, value(nstep // 2): the
+        vacuum of the layer sweep (user, 2026-12-14: V_ref = middle of the range;
+        a point of the vacuum sweep, so its relax is computed once). Planned:
+        used by workflow.py."""
+        return self.value(self.nstep // 2)
+
+
+@dataclass(frozen=True)
+class Config:
+    """The whole input: the result of load_config."""
+    structure: Structure           # the bulk -> structure.build_atoms, slab.py
+    prefix: str                    # start of every calculation name
+    pseudo_dir: Path               # -> qe_input
+    pseudos: dict                  # element -> file name
+    dual: float                    # ecutrho / ecutwfc
+    spin: str                      # key of SPIN
+    starting_magnetization: dict   # {} if not given
+    ecutwfc: float                 # Ry, converged on the bulk (XBulk)
+    kpoints: tuple                 # (n1, n2, n3) of the bulk primitive cell (XBulk) -> slab.kpoint_grids
+    surface: Surface
+    layers: Sweep                  # number of layers (slab.py: a layer = a stoichiometric block)
+    vacuum: Sweep                  # Angstrom
+    sigma_tol: float               # meV per surface atom (sigma * A / atoms per layer)
+    max_extra: int                 # points that may be added to a sweep
+    bulk_modulus: float | None     # GPa, optional: only for a note in the results
+    thresholds: dict               # {"scf": {...}, "relax": {...}}, see THRESHOLDS
+    qe: dict                       # {namelist: {key: value}}: free pw.x settings
+    cluster: str                   # the job script, as written by the user
+    run_dir: Path                  # parent of the run folder
+    outdir: Path                   # parent of pw.x's outdirs (e.g. on $SCRATCH)
+    source: Path | None = None     # the YAML file that was read
+
+    @property
+    def elements(self):
+        """The elements of the crystal, in order of first appearance."""
+        # dict.fromkeys removes repeated elements and keeps the order
+        return tuple(dict.fromkeys(symbol for symbol, _ in self.structure.positions))
+
+    @property
+    def run_folder(self):
+        """<run_dir>/<prefix>: the folders of the calculations, job.sh, the results."""
+        return self.run_dir / self.prefix
+
+    @property
+    def scratch_folder(self):
+        """<outdir>/<prefix>: pw.x's files of the run, as XBulk (never removed)."""
+        return self.outdir / self.prefix
+
+    @property
+    def max_seconds(self):
+        """pw.x's max_seconds: the time of the job script times
+        MAX_SECONDS_FRACTION, in whole seconds; None if the script gives no
+        time. Used by qe_input._settings, where the user's own
+        control.max_seconds wins."""
+        seconds = walltime_seconds(self.cluster)
+        return None if seconds is None else int(seconds * MAX_SECONDS_FRACTION)
+
+
+# --------------------------------------------------------------------- helpers
+
+def walltime_seconds(script):
+    """Seconds of the "#SBATCH --time=..." (or "-t ...") line of a job script,
+    or None. As XBulk. Used by Config.max_seconds."""
+    match = re.search(r"^#SBATCH\s+(?:--time[=\s]|-t\s*)\s*(\S+)", script, re.M)
+    if match is None:
+        return None
+    text = match[1].strip("\"'")
+    days, _, clock = text.rpartition("-")         # "1-12:00" -> "1", "12:00"
+    parts = [int(p) for p in clock.split(":")]
+    if days:
+        # with days the first number is hours: d-h, d-h:m, d-h:m:s
+        hours, minutes, seconds = (parts + [0, 0])[:3]
+        return ((int(days) * 24 + hours) * 60 + minutes) * 60 + seconds
+    # without days: m, m:s, h:m:s
+    if len(parts) == 3:
+        return (parts[0] * 60 + parts[1]) * 60 + parts[2]
+    if len(parts) == 2:
+        return parts[0] * 60 + parts[1]
+    return parts[0] * 60
+
+
+def _given(data):
+    """The entries of a mapping that are not empty (None = left empty). As XBulk."""
+    return {k: v for k, v in (data or {}).items() if v is not None}
+
+
+def _need(data, keys, where):
+    """Raise ConfigError if one of keys is missing from data. As XBulk."""
+    missing = [k for k in keys if k not in data]
+    if missing:
+        raise ConfigError(f"{where}: missing {', '.join(missing)}")
+
+
+def _value(value):
+    """A value of the YAML as pw.x needs it: PyYAML reads 1e-10 (and Fortran's
+    1d-10) as text; make it a number. As XBulk."""
+    if isinstance(value, str) and re.fullmatch(r"[+-]?[\d.]+[eEdD][+-]?\d+", value):
+        return float(re.sub("[dD]", "e", value))
+    return value
+
+
+def _structure(data):
+    """The "structure" section -> Structure, as XBulk (the same section, so
+    the result of XBulk can be pasted here)."""
+    data = _given(data)
+    if "bravais" not in data and "cell_vectors" not in data:
+        raise ConfigError("structure: give bravais (with its parameters) or cell_vectors")
+    given = [key for key in POSITION_KEYS if key in data]
+    if not given:
+        raise ConfigError("structure: give positions_crystal or positions_angstrom")
+    key = given[0]
+    if "bravais" in data:
+        bravais = data["bravais"]
+        if bravais not in LATTICE_PARAMETERS:
+            raise ConfigError(f"structure: bravais must be one of {', '.join(LATTICE_PARAMETERS)}")
+        _need(data, LATTICE_PARAMETERS[bravais], f"structure ({bravais})")
+        parameters = {p: float(data[p]) for p in LATTICE_PARAMETERS[bravais]}
+        vectors = None
+    else:
+        bravais, parameters = None, {}
+        vectors = tuple(tuple(float(x) for x in row) for row in data["cell_vectors"])
+    # each row is [symbol, x, y, z]; the star collects the three numbers
+    positions = tuple((symbol, tuple(float(x) for x in xyz)) for symbol, *xyz in data[key])
+    return Structure(bravais, parameters, vectors, positions, POSITION_KEYS[key])
+
+
+def miller_indices(values):
+    """The Miller indices as (h, k, l). Four indices (h, k, i, l) of the
+    hexagonal lattices are converted by dropping i, which must be -(h + k):
+    with i = -(h + k) the plane is the same, so another i means a typing error
+    that would silently give another surface. Used by _surface."""
+    values = tuple(int(x) for x in values)
+    if len(values) == 4:
+        h, k, i, l = values
+        if i != -(h + k):
+            raise ConfigError(f"surface.miller {list(values)}: with four indices i must be -(h + k)")
+        values = (h, k, l)
+    if len(values) != 3 or not any(values):
+        raise ConfigError("surface.miller: give three indices (h, k, l), not all zero, "
+                          "or four (h, k, i, l) for hexagonal lattices")
+    return values
+
+
+def _surface(data):
+    """The "surface" section -> Surface. Only miller is required."""
+    data = _given(data)
+    _need(data, ("miller",), "surface")
+    supercell = tuple(int(s) for s in data.get("supercell", (1, 1)))
+    return Surface(miller=miller_indices(data["miller"]),
+                   termination=int(data.get("termination", 0)),
+                   supercell=supercell,
+                   rattle=float(data.get("rattle", DEFAULT_RATTLE)),
+                   rattle_layers=int(data.get("rattle_layers", DEFAULT_RATTLE_LAYERS)))
+
+
+def _sweep(data, where, kind):
+    """A sweep section {start, step, nstep} -> Sweep; kind is int (layers) or
+    float (vacuum, Angstrom)."""
+    data = _given(data)
+    _need(data, ("start", "step", "nstep"), where)
+    return Sweep(kind(data["start"]), kind(data["step"]), int(data["nstep"]))
+
+
+def _folder(value, base):
+    """A folder of the YAML: $VARIABLES and ~ expanded, a relative path starts
+    from the YAML's folder (base). As XBulk."""
+    return (base / os.path.expanduser(os.path.expandvars(str(value)))).resolve()
+
+
+# ------------------------------------------------------------------ main function
+
+REQUIRED = ("structure", "pseudo_dir", "pseudos", "dual", "spin", "ecutwfc", "kpoints",
+            "surface", "convergence", "outdir", "cluster")
+
+
+def load_config(path):
+    """Read a YAML file and return a Config.
+
+    Checks only that the needed entries are there (REQUIRED, surface.miller,
+    the two sweeps, a pseudopotential file per element, a known spin) and that
+    the bulk k-point grid respects the lattice symmetry. Relative folders start
+    from the folder of the YAML. Optional entries get their default: prefix
+    (file name), starting_magnetization ({}), surface.termination (0),
+    supercell ([1, 1]), rattle, rattle_layers, sigma_meV_atom, max_extra,
+    bulk_modulus_GPa (None), thresholds (THRESHOLDS), qe ({}), run_dir (the
+    YAML's folder). Planned users: cli.py (today cli.cmd_show), the daemon.
+    """
+    path = Path(path).resolve()
+    base = path.parent
+    data = _given(yaml.safe_load(path.read_text()))   # safe_load never runs code
+    _need(data, REQUIRED, path.name)
+
+    structure = _structure(data["structure"])
+    elements = tuple(dict.fromkeys(symbol for symbol, _ in structure.positions))
+
+    # pseudopotentials: one existing file per element (the file is not read)
+    pseudo_dir = _folder(data["pseudo_dir"], base)
+    pseudos = _given(data["pseudos"])
+    _need(pseudos, elements, "pseudos")
+    for element in elements:
+        if not (pseudo_dir / pseudos[element]).is_file():
+            raise ConfigError(f"pseudos.{element}: file not found: {pseudo_dir / pseudos[element]}")
+
+    if data["spin"] not in SPIN:
+        raise ConfigError(f"spin: choose one of {', '.join(SPIN)}")
+
+    conv = _given(data["convergence"])
+    _need(conv, ("layers", "vacuum"), "convergence")
+
+    # thresholds: the user's values over THRESHOLDS, group by group
+    user = _given(data.get("thresholds"))
+    thresholds = {group: {**defaults, **{k: _value(v) for k, v in _given(user.get(group)).items()}}
+                  for group, defaults in THRESHOLDS.items()}
+    qe = {namelist: {str(k).lower(): _value(v) for k, v in _given(values).items()}
+          for namelist, values in _given(data.get("qe")).items()}
+    modulus = data.get("bulk_modulus_GPa")
+
+    config = Config(
+        structure=structure,
+        prefix=str(data.get("prefix", path.stem)),
+        pseudo_dir=pseudo_dir,
+        pseudos={element: pseudos[element] for element in elements},
+        dual=float(data["dual"]),
+        spin=data["spin"],
+        starting_magnetization=_given(data.get("starting_magnetization")),
+        ecutwfc=float(data["ecutwfc"]),
+        kpoints=tuple(int(n) for n in data["kpoints"]),
+        surface=_surface(data["surface"]),
+        layers=_sweep(conv["layers"], "convergence.layers", int),
+        vacuum=_sweep(conv["vacuum"], "convergence.vacuum", float),
+        sigma_tol=float(conv.get("sigma_meV_atom", DEFAULT_SIGMA_TOL)),
+        max_extra=int(conv.get("max_extra", DEFAULT_MAX_EXTRA)),
+        bulk_modulus=None if modulus is None else float(modulus),
+        thresholds=thresholds,
+        qe=qe,
+        cluster=str(data["cluster"]),
+        run_dir=_folder(data.get("run_dir", "."), base),
+        outdir=_folder(data["outdir"], base),
+        source=path,
+    )
+    # The bulk grid must respect the symmetry of the lattice: the slab grids
+    # are derived from it (slab.kpoint_grids). Imported here: structure.py and
+    # kpoints.py import this module.
+    from .kpoints import check_grid
+    from .structure import build_atoms
+    check_grid(build_atoms(structure).cell.array, config.kpoints)
+    return config
