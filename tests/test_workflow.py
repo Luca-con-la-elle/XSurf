@@ -134,7 +134,7 @@ def test_supercell_reconstruction(make_config, cluster):
     config = make_config(surface={"miller": [1, 1, 1], "supercell": [2, 2]})
     status, result, _ = run_to_end(config, cluster, Model(offset=offset))
     assert status == "done"
-    assert result.reconstruction and result.super_delta == pytest.approx(-15.0, abs=1e-3)
+    assert result.reconstruction and result.super_delta == pytest.approx(-15.0 / AREA_111, abs=1e-3)
     assert (result.super_layers, result.super_vacuum) == (9, 10.0)
     assert result.super_passes == 2
     assert result.super_final.per_atom == pytest.approx(350 - 25.0, abs=1e-3)
@@ -158,7 +158,7 @@ def test_failure_and_restart(make_config, cluster):
 def test_sweep_that_never_converges(make_config, cluster):
     config = make_config(convergence={"layers": {"start": 3, "step": 1, "nstep": 4},
                                       "vacuum": {"start": 8.0, "step": 2.0, "nstep": 4},
-                                      "max_extra": 2})
+                                      "max_extra": 2, "sigma_meV_A2": 0.5})
     oscillating = lambda layers, vacuum, supercell: 10.0 * (layers % 2)   # noqa: E731
     status, why, _ = run_to_end(config, cluster, Model(offset=oscillating))
     assert status == "failed" and "1_layers: layers not converged after 2 added points" in why

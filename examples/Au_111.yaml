@@ -21,7 +21,7 @@ surface:
 convergence:
   layers: {start: 3, step: 1, nstep: 8}  # 3 ... 11 layers
   vacuum: {start: 8.0, step: 2.0, nstep: 4}   # 8 ... 16 A; layers at 12 A
-  sigma_meV_atom: 5.0
+  sigma_meV_A2: 3.0                      # meV/A^2 on sigma (the default)
   max_extra: 10
 outdir: $SCRATCH/xsurf
 cluster: |

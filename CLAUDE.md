@@ -25,9 +25,9 @@ its modules copied and adapted (do not import from XBulk, do not change XBulk fr
 - Every new module comes with pytest tests. Tell me when a stage is complete so I can commit.
 
 ## Where we are
-- 2026-12-15: steps 0-5 committed; automatic restarts of relaxes stopped by max_seconds written
-  (PLAN.md section 2; 294 tests), awaiting the user's commit. Never run on a real cluster: next
-  the test cluster (TESI/prove_XSurf/README.md).
+- 2026-12-15: steps 0-5 and the restarts committed; tolerance on σ in meV/Å² (`sigma_meV_A2`,
+  default 3), layers converged on the direct σ AND the growing fits (299 tests), awaiting the
+  user's commit. Never run on a real cluster: next the test cluster (TESI/prove_XSurf/README.md).
 - Jobs: 1 GPU, 8 CPUs, `pw.x -nk 1`, 2 hours (the user's practice): restarts do the rest.
 - The global log is ~/.xsurf/xsurf.log ($XSURF_HOME in the tests); job script variable $XSURF_NAME.
 

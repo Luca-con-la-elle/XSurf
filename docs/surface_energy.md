@@ -99,19 +99,32 @@ weighs on σ (small for Au(111), larger for open faces). An unrelaxed σ is not 
   computed and the point and all the later ones agree, i.e. the spread of σ_relaxed is below the
   tolerance. The first converged point is chosen; points are added with the same step, at most
   `max_extra`.
-- Tolerance per surface atom (user, 2026-12-14): the quantity compared is σ·A/n_layer, the energy
-  of one face per atom of a layer (n_layer = atoms in one layer of the cell), in meV/atom like XBulk's
-  tolerance `energy_meV_atom`. It does not change with a supercell (A and n_layer both scale by
-  s1·s2). In σ it means tol_σ = tol × n_layer/A: for Au, 1 meV/atom is 0.139 meV/Å² on (111)
-  (7.21 Å²/atom), 0.120 on (100), 0.085 on (110). Open faces get a tighter tolerance on σ, the same
-  one per atom.
+- Tolerance on σ itself, `sigma_meV_A2` in meV/Å² (user, 2026-12-15). It replaced the tolerance
+  per surface atom of 2026-12-14 (σ·A/n_layer in meV/atom): that one means tol_σ = tol × n_layer/A,
+  i.e. a stricter tolerance on σ for open faces (for Au, 1 meV/atom is 0.139 meV/Å² on (111),
+  0.047 on (211)), and "surface atom" is ambiguous for stepped faces and compounds. In meV/Å² the
+  precision is the same for every face (what the comparison of faces, Wulff shapes, needs), and
+  it does not change with a supercell either. Default **3 meV/Å²** (user, 2026-12-15: as few
+  layers as possible, because supercells and adsorbates multiply the atoms).
+- **Layers: direct AND fit** (user, 2026-12-15; `convergence.converged_with_fit`). The fit of
+  section 4 has no value per N but one per window of slabs, so its convergence is defined on
+  windows that start at N and grow: σ_fit(N..N+3), σ_fit(N..N+4), ..., σ_fit(N..last)
+  (`surface.growing_fits`, at least 4 slabs). N is converged when the direct rule holds AND these
+  fits agree within the tolerance: adding slabs no longer moves the fitted σ. Not windows that end
+  at the last slab: a fit through the last few slabs only extrapolates their oscillation
+  (47.9 meV/Å² from N = 15-18, 45.3 from 16-18 in the data below). The vacuum: the direct σ only
+  (the fit is in N).
 - **The old Au(111) data** (`Au_Interface/slab_layers_vacuum_conv/layers_convergence.dat`, 3-18
   layers, ε from the hex cell, A = 7.508 Å²): σ·A oscillates with N (quantum size effects, even/odd)
   between 334 and 351 meV/atom at N = 3-8 and still between 339 and 346 at N = 11-18. With XBulk's
   rule: 1 meV/atom never converges; 5 meV/atom → N* = 14; 7.5 meV/atom (= 1 meV/Å²) → N* = 9.
+  In meV/Å² with direct and fit (the rule of XSurf; `last` = the thickest slab computed, the
+  sweep stops at the first converged point): 3 → N* = 3; 2 → 4; 1 → none up to last = 11, 9
+  for last = 12-14, then 11 and 14 (the fits from 9 spread over more than 1 meV/Å² once the
+  slabs 15-18 are in), while the direct rule alone stays at 9.
   The fit is steadier: σ_fit = 45.13 / 45.72 / 46.02 meV/Å² from N ≥ 6 / 9 / 12, slope − ε_bulk =
   +0.54 / −0.06 / −0.32 meV/atom. Boettger's ε(N) − ε_bulk oscillates by ±30 meV/atom at small N
-  and ±3-6 at N = 13-18 (the noise of section 3). Default chosen: **5 meV/atom** (user, 2026-12-14).
+  and ±3-6 at N = 13-18 (the noise of section 3).
 - Layers first, from N = 1 if the user asks (AAA or ABAB stackings), at the vacuum in the middle of
   the initial vacuum sweep (V_ref, user 2026-12-14); then the vacuum at N*, every relax
   starting from the relaxed slab at (N*, V_ref), recentred in the new cell; then the recheck

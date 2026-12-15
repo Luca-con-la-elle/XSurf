@@ -13,9 +13,10 @@ The sequence (PLAN.md, section 2):
   1. layer sweep: a relax per number of layers, at V_ref = the middle
      of the vacuum sweep (config.Sweep.middle)                              1_layers
   2. vacuum sweep at the chosen N*, each relax from the relaxed (N*, V_ref)  2_vacuum
-     (each sweep: convergence.converged_index on the surface energy per
-     surface atom, surface.per_surface_atom; a point added with the same step
-     while none has 3 converged ones after it, at most max_extra)
+     (each sweep: the surface energy sigma in meV/A^2 within sigma_meV_A2;
+     the layers: the direct sigma AND the fit through the slabs,
+     convergence.converged_with_fit; the vacuum: convergence.converged_index;
+     a point added with the same step while none is converged, at most max_extra)
   3. recheck: (N_max, V*) against (N*, V*); lost -> the layer sweep again at
      V* from N*, then the vacuum sweep at the new N*                         3_check_p<n>,
                                                                              3_vacuum_p<n>
@@ -65,12 +66,12 @@ from dataclasses import dataclass, replace
 import numpy as np
 
 from . import output, slurm
-from .convergence import converged_index, next_step
+from .convergence import converged_index, converged_with_fit, next_step
 from .parser import read_output
 from .qe_input import calculation_name, pw_input
 from .slab import build_slab, kpoint_grids, orient, oriented_bulk, rattle, repeat
 from .structure import build_atoms
-from .surface import fit, per_surface_atom, surface_energy
+from .surface import fit, growing_fits, per_surface_atom, surface_energy
 
 # Most passes of the recheck (3) and of the supercell check (5) before the run stops.
 MAX_PASSES = 3
@@ -114,7 +115,7 @@ class Point:
     energy: float                  # eV, relaxed
     start: object                  # ASE Atoms before the relax
     relaxed: object                # ASE Atoms after the relax (same order, tags, cell)
-    per_atom: float                # meV per surface atom, relaxed (the convergence rule)
+    per_atom: float                # meV per surface atom, relaxed (only reported)
     sigma: float                   # eV/A^2, relaxed
     relaxation: float | None       # eV/A^2 per face gained by the relax, (E_first - E) / (2 A);
                                    # only for a relax from the ideal slab, otherwise None
@@ -142,7 +143,7 @@ class Result:
     fit: object                    # surface.SlabFit through the converged layer points, or None
     passes: int                    # passes of step 3
     super_final: Point | None      # the supercell at its (N*, V*), or None
-    super_delta: float | None      # meV per surface atom: supercell - 1x1
+    super_delta: float | None      # meV/A^2: sigma(supercell) - sigma(1x1)
     reconstruction: bool           # super_delta < -tolerance
     super_layers: int | None
     super_vacuum: float | None
@@ -364,8 +365,11 @@ class Replay:
     def sweep(self, phase, parameter, fixed, start, supercell=(1, 1)):
         """A convergence sweep of `parameter` ("layers" or "vacuum") from `start`,
         the other one `fixed`, with the step and nstep of the input. Returns
-        (points, index of the chosen one). The rule: convergence.converged_index
-        on the energy per surface atom (meV), tolerance config.Config.sigma_tol."""
+        (points, index of the chosen one). The rule, on sigma in meV/A^2 with
+        tolerance config.Config.sigma_tol: for the layers
+        convergence.converged_with_fit (the direct sigma AND the fit through
+        the slabs, surface.growing_fits, user 2026-12-15); for the vacuum
+        convergence.converged_index on the direct sigma (the fit is in N only)."""
         config = self.config
         sweep = replace(config.layers if parameter == "layers" else config.vacuum, start=start)
         n_initial = n = sweep.nstep + 1
@@ -376,7 +380,14 @@ class Replay:
             else:
                 calcs = [self.calc(phase, fixed, v, supercell) for v in values]
             points = self.points(calcs)
-            index = converged_index([[p.per_atom for p in points]], [config.sigma_tol])
+            sigmas = [p.sigma * 1000 for p in points]
+            if parameter == "layers":
+                area = self.area * supercell[0] * supercell[1]
+                fits = [[s * 1000 for s in row] for row in
+                        growing_fits([p.n_atoms for p in points], [p.energy for p in points], area)]
+                index = converged_with_fit(sigmas, fits, config.sigma_tol)
+            else:
+                index = converged_index([sigmas], [config.sigma_tol])
             action, detail = next_step(index, n, n_initial, config.max_extra)
             if action == "done":
                 return points, detail
@@ -385,8 +396,8 @@ class Replay:
             n += 1
 
     def lost(self, a, b):
-        """Two slabs differ by more than the tolerance (meV per surface atom)."""
-        return abs(a.per_atom - b.per_atom) > self.config.sigma_tol
+        """Two slabs differ in sigma by more than the tolerance (meV/A^2)."""
+        return abs(a.sigma - b.sigma) * 1000 > self.config.sigma_tol
 
     # ------------------------------------------------------------------- the walk
 
@@ -427,7 +438,7 @@ class Replay:
         if supercell != (1, 1):
             super_n, super_v = n_star, v_star
             super_final = self.point("4_super", super_n, super_v, supercell)
-            delta = super_final.per_atom - final.per_atom
+            delta = (super_final.sigma - final.sigma) * 1000
             reconstruction = delta < -config.sigma_tol
             if reconstruction:
                 super_n_max, super_v_max = n_max, v_max

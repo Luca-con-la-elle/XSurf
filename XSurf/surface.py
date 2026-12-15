@@ -6,7 +6,8 @@ Units: energies in eV, lengths in Angstrom, sigma in eV/Angstrom^2 (meV/A^2
 and J/m^2 for the output, with the constants here).
 
 Who uses this module: workflow.py (surface_energy, per_surface_atom for the
-convergence rule; fit for the Result) and output.text (boettger, relaxation).
+convergence rule; fit and growing_fits for the rule and the Result) and
+output.text (boettger, relaxation).
 """
 
 from dataclasses import dataclass
@@ -73,6 +74,18 @@ def fit(n_atoms, energies, area):
         slope, intercept = np.polyfit(x, y, 1)
         eps_error = sigma_error = None
     return SlabFit(float(intercept / (2 * area)), float(slope), sigma_error, eps_error, len(x))
+
+
+def growing_fits(n_atoms, energies, area, min_after=3):
+    """For each slab i of a sweep, the sigma (eV/A^2) of the fits through the
+    slabs i..j for j = i + min_after ... last: windows that start at i and
+    grow (convergence.converged_with_fit). [] for the last min_after slabs.
+    Used by workflow.Replay.sweep and output.text."""
+    out = []
+    for i in range(len(energies)):
+        out.append([fit(n_atoms[i:j + 1], energies[i:j + 1], area).sigma
+                    for j in range(i + min_after, len(energies))])
+    return out
 
 
 # ------------------------------------------------------------- relaxation (section 8)

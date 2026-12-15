@@ -28,22 +28,24 @@ def test_results_file(make_config, cluster):
             "converged: 6 layers, vacuum 10 A   (most converged computed: 9 layers, 16 A)",
             "sigma = 48.556 meV/A^2 = 0.7780 J/m^2   (350.00 meV per surface atom)",
             "fit (Fiorentini-Methfessel) through the 4 converged slabs (6-9 layers, 12 A)",
-            "fit - direct: +0.000 meV per surface atom   tolerance 5   within",
+            "fit - direct: +0.000 meV/A^2   tolerance 0.5   within",
             "== Layer sweep (vacuum 12 A) ==", "== Vacuum sweep (6 layers) ==",
             "recheck: 9 layers at 10 A vs 6 layers", "passes: 1",
             "CELL_PARAMETERS angstrom", "ATOMIC_POSITIONS angstrom",
             "top/bottom asymmetry of the spacings: 0.000 %",
             "ecutrho = 200 Ry (dual = 4, your choice)", "note: Au.upf: ?; no suggested cutoffs",
             "slab 1x1 8 8 1, oriented bulk 8 8 8", "P = 0.30 kbar   (~0 if a is the equilibrium",
-            "tolerance: 5 meV per surface atom", "qe settings: system: degauss = 0.01"):
+            "tolerance: 0.5 meV/A^2 on sigma (layers: direct and fit; vacuum: direct)", "qe settings: system: degauss = 0.01"):
         assert expected in text, expected
     assert "Supercell" not in text and "NOT equivalent" not in text
-    # the layer table: one row per slab, the chosen one marked, the model's
-    # relaxation energy (20 meV per surface atom = 2.775 meV/A^2) and Dd12 = -2 %
+    # the layer table: one row per slab, the chosen one marked, the fit from
+    # N* (exact: the model is linear there), the model's relaxation energy
+    # (20 meV per surface atom = 2.775 meV/A^2) and Dd12 = -2 %
     rows = [line for line in text.split("== Layer sweep")[1].split("E_relax:")[0].splitlines()
             if line.strip()[:1].isdigit()]
     assert len(rows) == 7 and rows[3].endswith(" <")
-    assert all(row.split()[7] == "2.775" and row.split()[8] == "-2.00" for row in rows)
+    assert all(row.split()[9] == "2.775" and row.split()[10] == "-2.00" for row in rows)
+    assert rows[3].split()[7:9] == ["48.556", "0.000"]
 
 
 def test_results_file_with_reconstruction(make_config, cluster):
@@ -54,7 +56,7 @@ def test_results_file_with_reconstruction(make_config, cluster):
     assert status == "done" and result.reconstruction
     text = results_path(config).read_text()
     assert "== Supercell 2x2 (outer layers rattled by 0.05 A, 2 per face) ==" in text
-    assert "supercell - 1x1: -15.00 meV per surface atom" in text
+    assert "supercell - 1x1: -2.081 meV/A^2" in text
     assert "RECONSTRUCTION: the 2x2 surface is lower" in text
     assert "supercell 4 4 1" in text
 

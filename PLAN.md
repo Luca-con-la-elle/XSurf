@@ -7,8 +7,8 @@ there, and its lattice, ecutwfc, dual and k-point grid are the input here.
 Details: [docs/slab_generation.md](docs/slab_generation.md) (the slab from the Miller indices),
 [docs/surface_energy.md](docs/surface_energy.md) (σ, the fit, the relaxation analysis).
 
-Status (2026-12-15): steps 0-5 committed; automatic restarts of the relaxes written (294 tests),
-awaiting the user's commit. Next: the test cluster (section 7).
+Status (2026-12-15): steps 0-5 and the restarts committed; tolerance on σ in meV/Å², direct and
+fit (299 tests), awaiting the user's commit. Next: the test cluster (section 7).
 
 ---
 
@@ -36,10 +36,12 @@ awaiting the user's commit. Next: the test cluster (section 7).
   done again there (section 2).
 - The relaxes of the vacuum sweep start from the relaxed slab of the layer sweep.
 - **Convergence**: on σ only (the work function maybe later), with XBulk's rule (3 later points).
-  Tolerance per surface atom (the user's proposal, 2026-12-14): spread of σ·A/n_layer, the surface
-  energy of one face per atom of a layer, below `sigma_meV_atom` (meV/atom, as XBulk's tolerance;
-  invariant under a supercell). Default **5 meV/atom** (user, 2026-12-14): the old Au(111) data
-  oscillate by ±3 meV/atom up to 18 layers and converge at N* = 14 with it (docs/surface_energy.md, section 6).
+  Tolerance on σ itself, `sigma_meV_A2` in meV/Å² (user, 2026-12-15, replacing the per-atom one of
+  2026-12-14, which made open faces stricter and needed N* = 14 on Au(111)): the same precision
+  for every face. Default **3 meV/Å²** (user: as few layers as possible, supercells and adsorbates
+  multiply the atoms). **Layers: the direct σ AND the fit** (user, 2026-12-15): the growing fits
+  from N (slabs N..N+3, ..., N..last) agree within the tolerance; vacuum: direct σ only.
+  On the old Au(111) data: 3 → N* = 3, 2 → 4, 1 → 9 (docs/surface_energy.md, section 6).
 - No dipole correction by default (symmetric slabs); a note for polar or asymmetric slabs.
 
 ## 2. The sequence (`workflow.py`)
@@ -53,9 +55,10 @@ awaiting the user's commit. Next: the test cluster (section 7).
 | 4 | `4_super` | only with a supercell: NxM from the relaxed 1x1, the 2 outer layers of each face rattled symmetrically, relax at (N*, V*) |
 | 5 | `5_super_check_pN` | only if σ(NxM) < σ(1x1) − tol (a reconstruction): relaxes in the NxM at (N_max, V*) and (N*, V_max), compared with (N*, V*); a lost parameter is swept again in the NxM |
 
-- Each sweep: the relaxed surface energy per surface atom (σA/n_layer, meV) of each point with
-  XBulk's convergence rule; `convergence.converged_index` is generalized to a list of
-  (values, tolerance).
+- Each sweep: the relaxed σ (meV/Å²) of each point with XBulk's convergence rule
+  (`convergence.converged_index`, generalized to a list of (values, tolerance)); the layer sweep
+  with `convergence.converged_with_fit` (+ `surface.growing_fits`). The recheck, the supercell
+  delta and its check compare σ in meV/Å² with the same tolerance.
 - **Each slab computed once**: a slab is (layers, vacuum, supercell); the first phase that asks for
   it computes it, later phases reuse it (`workflow.Replay.calc`): the point V_ref of the vacuum
   sweep is the point N* of the layer sweep, the (N*, V*) of the recheck is the vacuum sweep's.
@@ -105,7 +108,7 @@ surface:
 convergence:
   layers: {start: 3, step: 1, nstep: 5}     # start >= 1 (AAA or ABAB stackings)
   vacuum: {start: 8, step: 2, nstep: 4}       # Angstrom
-  sigma_meV_atom: 5.0          # sigma*A per surface atom, meV/atom
+  sigma_meV_A2: 3.0            # tolerance on sigma, meV/A^2 (layers: direct and fit)
   max_extra: 10
 thresholds: / qe: / run_dir: / outdir: / cluster:              # as XBulk
 ```
@@ -172,5 +175,6 @@ Then the error-handling phase, as XBulk.
 ## 8. Open points for the discussion of step 0
 
 Decided 2026-12-14: V_ref = middle of the vacuum range; layers from 1 (AAA, ABAB stackings);
-rattle on the 2 outer layers per face, symmetric on the two faces; convergence on σ only (work function maybe later); tolerance per surface atom, default 5 meV/atom.
+rattle on the 2 outer layers per face, symmetric on the two faces; convergence on σ only (work function maybe later); tolerance per surface atom, default 5 meV/atom (replaced 2026-12-15: σ in meV/Å², default 3, direct
+and fit).
 Nothing open: step 0 closed, next step 1.

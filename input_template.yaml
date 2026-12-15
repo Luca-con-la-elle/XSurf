@@ -211,15 +211,20 @@ surface:
 #             (start may be 1 or 2).
 #   vacuum:   Angstrom, same form. The layer sweep is done at the vacuum in the
 #             MIDDLE of this sweep (start + (nstep // 2) * step).
-#   sigma_meV_atom:  OPTIONAL, default 5.0. The tolerance on the surface energy,
-#             per atom of the surface: sigma * A / (atoms per layer), in meV
-#             (A = area of the cell). 5 meV/atom = 0.69 meV/A^2 = 11 mJ/m^2 on
-#             Au(111). Why 5 and not 1: the surface energy oscillates with the
-#             number of layers (quantum size effects; +-3 meV/atom up to 18 layers
-#             in Au(111)): docs/surface_energy.md, section 6.
+#   sigma_meV_A2:  OPTIONAL, default 3.0. The tolerance on the surface energy
+#             sigma itself, in meV/A^2 (1 meV/A^2 = 16 mJ/m^2): the same precision
+#             for every face. 3 meV/A^2 is ~7 % of sigma(Au): few layers, on
+#             purpose (supercells and adsorbates multiply the atoms; user,
+#             2026-12-15). sigma oscillates with the number of layers (quantum size
+#             effects, ~1 meV/A^2 in Au(111) up to 18 layers), so below ~1 the
+#             layers may never converge: docs/surface_energy.md, section 6.
+#             On the old Au(111) data: 3 -> 3 layers, 2 -> 4, 1 -> 9.
 #   max_extra: OPTIONAL, default 10: points that may be added to a sweep.
 # The rule (as XBulk): a point is converged when at least 3 later points have
 # been computed and the point and ALL later ones agree within the tolerance.
+# For the LAYERS also the fit E(N) = N eps + 2 A sigma must be converged: the
+# fits through the slabs N..N+3, N..N+4, ..., N..last agree within the same
+# tolerance (user, 2026-12-15). The vacuum: the direct sigma only.
 # The first converged point is chosen; otherwise one point is added with the
 # same step, at most max_extra.
 convergence:
@@ -231,7 +236,7 @@ convergence:
     start: 8.0                   # Angstrom
     step: 2.0
     nstep: 4                     # layer sweep at 12 A
-  sigma_meV_atom: 5.0
+  sigma_meV_A2: 3.0
   max_extra: 10
 
 

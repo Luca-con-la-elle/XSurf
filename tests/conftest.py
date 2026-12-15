@@ -46,8 +46,10 @@ RUN_YAML = {
     "pseudo_dir": ".", "pseudos": {"Au": "Au.upf"}, "dual": 4, "spin": "none",
     "ecutwfc": 50, "kpoints": [8, 8, 8],
     "surface": {"miller": [1, 1, 1]},
+    # 0.5 meV/A^2 = 3.6 meV per surface atom on Au(111): the offsets of the
+    # tests (10-20 meV per surface atom) are above it
     "convergence": {"layers": {"start": 3, "step": 1, "nstep": 4},
-                    "vacuum": {"start": 8.0, "step": 2.0, "nstep": 4}},
+                    "vacuum": {"start": 8.0, "step": 2.0, "nstep": 4}, "sigma_meV_A2": 0.5},
     "cluster": "#!/bin/bash\n#SBATCH --time=02:00:00\npw.x -in $XSURF_NAME.pwi > $XSURF_NAME.pwo\n",
     "run_dir": "runs",
     "outdir": "scratch",

@@ -2,7 +2,7 @@
 
 XBulk's rule (convergence.py there), generalized to any list of quantities,
 each with its tolerance (XBulk: energy and pressure; XSurf: the surface
-energy per surface atom, docs/surface_energy.md, section 6). A point of a
+energy sigma in meV/A^2, docs/surface_energy.md, section 6). A point of a
 sweep is converged if:
 - at least `min_after` (3) later points have been computed, and
 - that point and ALL later ones agree: for every quantity, (largest - smallest)
@@ -40,6 +40,36 @@ def converged_index(series, tolerances, min_after=3):
     for i in range(n - min_after):
         # s[i:] is the point and all later ones; the spread is max - min
         if all(max(s[i:]) - min(s[i:]) < tol for s, tol in zip(series, tolerances)):
+            return i
+    return None
+
+
+def converged_with_fit(values, growing_fits, tolerance, min_after=3):
+    """Index of the first point converged for the direct values AND for the
+    fit (user, 2026-12-15: both results must be converged), or None. Used by
+    workflow.Replay.sweep for the layers.
+
+    values:        the direct sigma of each slab (meV/A^2), in sweep order
+    growing_fits:  for each point i, the sigma of the line fitted through the
+                   slabs i..j, for j = i + min_after ... last
+                   (surface.growing_fits): windows that START at i and grow
+    tolerance:     meV/A^2
+    A point i is converged if converged_index's rule holds for values[i:]
+    (at least min_after later points, spread below the tolerance) and the
+    fits that start at i agree within the tolerance: adding slabs no longer
+    moves the fitted sigma. Why windows that grow from i and not windows that
+    end at the last slab: a fit through the last few slabs only extrapolates
+    their oscillation (Au(111): 47.9 meV/A^2 from N = 15-18, 45.3 from 16-18),
+    so the rule would get worse with more slabs; growing windows average
+    more and more slabs (docs/surface_energy.md, section 6).
+    """
+    values = list(values)
+    if len(growing_fits) != len(values):
+        raise ValueError("one list of growing fits per point")
+    for i in range(len(values) - min_after):
+        fits = list(growing_fits[i])
+        if (max(values[i:]) - min(values[i:]) < tolerance and fits
+                and max(fits) - min(fits) < tolerance):
             return i
     return None
 

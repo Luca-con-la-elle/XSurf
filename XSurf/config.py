@@ -77,7 +77,7 @@ THRESHOLDS = {
 MAX_SECONDS_FRACTION = 0.9
 
 # Defaults of the optional entries (written also in input_template.yaml).
-DEFAULT_SIGMA_TOL = 5.0        # meV per surface atom (user, 2026-12-14; docs/surface_energy.md 6)
+DEFAULT_SIGMA_TOL = 3.0        # meV/A^2 on sigma (user, 2026-12-15: few layers; docs/surface_energy.md 6)
 DEFAULT_MAX_EXTRA = 10         # points that may be added to a sweep, as XBulk
 DEFAULT_RATTLE = 0.05          # Angstrom, largest random displacement in the supercell
 DEFAULT_RATTLE_LAYERS = 2      # outer layers per face that are rattled (at most N // 2)
@@ -159,7 +159,7 @@ class Config:
     surface: Surface
     layers: Sweep                  # number of layers (slab.py: a layer = a stoichiometric block)
     vacuum: Sweep                  # Angstrom
-    sigma_tol: float               # meV per surface atom (sigma * A / atoms per layer)
+    sigma_tol: float               # meV/A^2: tolerance on sigma (direct and fit, convergence.py)
     max_extra: int                 # points that may be added to a sweep
     thresholds: dict               # {"scf": {...}, "relax": {...}}, see THRESHOLDS
     qe: dict                       # {namelist: {key: value}}: free pw.x settings
@@ -320,7 +320,7 @@ def load_config(path):
     the bulk k-point grid respects the lattice symmetry. Relative folders start
     from the folder of the YAML. Optional entries get their default: prefix
     (file name), starting_magnetization ({}), surface.termination (0),
-    supercell ([1, 1]), rattle, rattle_layers, sigma_meV_atom, max_extra,
+    supercell ([1, 1]), rattle, rattle_layers, sigma_meV_A2 (3), max_extra,
     max_restarts (20), thresholds (THRESHOLDS), qe ({}), run_dir (the
     YAML's folder). Used by cli.py and daemon.beat.
     """
@@ -366,7 +366,7 @@ def load_config(path):
         surface=_surface(data["surface"]),
         layers=_sweep(conv["layers"], "convergence.layers", int),
         vacuum=_sweep(conv["vacuum"], "convergence.vacuum", float),
-        sigma_tol=float(conv.get("sigma_meV_atom", DEFAULT_SIGMA_TOL)),
+        sigma_tol=float(conv.get("sigma_meV_A2", DEFAULT_SIGMA_TOL)),
         max_extra=int(conv.get("max_extra", DEFAULT_MAX_EXTRA)),
         thresholds=thresholds,
         qe=qe,

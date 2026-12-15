@@ -28,7 +28,7 @@ import numpy as np
 
 from .kpoints import spacings
 from .slab import build_slab, face_exchange, orient, repeat
-from .surface import EV_PER_A2_IN_J_PER_M2, boettger, relaxation
+from .surface import EV_PER_A2_IN_J_PER_M2, boettger, growing_fits, relaxation
 
 # Usual ecutrho / ecutwfc per kind of pseudopotential (UPF pseudo_type), as XBulk.
 USUAL_DUAL = {"NC": "4", "SL": "4", "US": "8-12", "PAW": "8-12"}
@@ -155,8 +155,8 @@ def text(config, result):
         add(f"fit (Fiorentini-Methfessel) through the {fit.n_points} converged slabs "
             f"({result.layer_points[-fit.n_points].layers}-{result.layer_points[-1].layers} layers, "
             f"{result.layer_vacuum:g} A): sigma = {fit.sigma * 1000:.3f}{error} meV/A^2")
-        difference = (fit.sigma - final.sigma) * area / layer_atoms * 1000
-        add(f"  fit - direct: {difference:+.3f} meV per surface atom   tolerance {tol:g}   "
+        difference = (fit.sigma - final.sigma) * 1000
+        add(f"  fit - direct: {difference:+.3f} meV/A^2   tolerance {tol:g}   "
             f"{_check(difference, tol)}")
         slope = (fit.eps - result.eps_bulk) * 1000
         add(f"  slope - eps_bulk: {slope:+.3f} meV/atom   (large: slab and oriented bulk "
@@ -165,10 +165,12 @@ def text(config, result):
     # 4. the layer sweep
     points = result.layer_points
     sigma_b = boettger([p.n_atoms for p in points], [p.energy for p in points], area)
+    fits = growing_fits([p.n_atoms for p in points], [p.energy for p in points], area)
     add(f"\n== Layer sweep (vacuum {result.layer_vacuum:g} A) ==")
     add(f"{'N':>3s} {'atoms':>5s} {'E (eV)':>16s} {'sigma meV/A^2':>13s} {'J/m^2':>7s}"
-        f" {'meV/atom':>9s} {'Boettger':>9s} {'E_relax':>8s} {'Dd12 %':>7s} {'Dd23 %':>7s}")
-    for p, b in zip(points, sigma_b):
+        f" {'meV/atom':>9s} {'Boettger':>9s} {'fit N..':>8s} {'spread':>7s} {'E_relax':>8s}"
+        f" {'Dd12 %':>7s} {'Dd23 %':>7s}")
+    for p, b, row in zip(points, sigma_b, fits):
         planes = relaxation(ideal_slab(config, oriented, p), p.relaxed).planes
         d12 = f"{planes[0].spacing_change:+7.2f}" if len(planes) > 1 and \
             planes[0].spacing_change is not None else f"{'-':>7s}"
@@ -177,9 +179,13 @@ def text(config, result):
         boett = f"{b * 1000:9.3f}" if b is not None else f"{'-':>9s}"
         relax = f"{p.relaxation * 1000:8.3f}" if p.relaxation is not None else f"{'-':>8s}"
         mark = " <" if p.layers == final.layers else ""
+        fitted = f"{row[-1] * 1000:8.3f}" if row else f"{'-':>8s}"
+        spread = f"{(max(row) - min(row)) * 1000:7.3f}" if row else f"{'-':>7s}"
         add(f"{p.layers:3d} {p.n_atoms:5d} {p.energy:16.6f} {p.sigma * 1000:13.3f}"
             f" {p.sigma * EV_PER_A2_IN_J_PER_M2:7.4f} {p.per_atom:9.2f} {boett}"
-            f" {relax} {d12} {d23}{mark}")
+            f" {fitted} {spread} {relax} {d12} {d23}{mark}")
+    add("fit N..: sigma of the fit through the slabs from N to the last one; spread: of the fits"
+        " from N through 4, 5, ... slabs (both must be within the tolerance, like sigma)")
     add("E_relax: (E_first - E_final) / 2A, meV/A^2, only for relaxes from the ideal slab")
 
     # 5. the vacuum sweep and the recheck
@@ -189,9 +195,9 @@ def text(config, result):
         mark = " <" if p.vacuum == final.vacuum else ""
         add(f"{p.vacuum:10g} {p.energy:16.6f} {p.sigma * 1000:13.3f} {p.per_atom:9.2f}{mark}")
     check = result.check
-    difference = check.per_atom - final.per_atom
+    difference = (check.sigma - final.sigma) * 1000
     add(f"recheck: {check.layers} layers at {check.vacuum:g} A vs {final.layers} layers: "
-        f"{difference:+.2f} meV per surface atom   tolerance {tol:g}   {_check(difference, tol)}")
+        f"{difference:+.3f} meV/A^2   tolerance {tol:g}   {_check(difference, tol)}")
     add(f"passes: {result.passes}   (more than 1: the convergence was lost and found again)")
 
     # 6. the final slab
@@ -208,7 +214,7 @@ def text(config, result):
             f"{surface.rattle_layers} per face) ==")
         add(f"at {sp.layers} layers, {sp.vacuum:g} A: sigma = {_sigma(sp.sigma)}   "
             f"({sp.per_atom:.2f} meV per surface atom)")
-        add(f"supercell - 1x1: {result.super_delta:+.2f} meV per surface atom   tolerance {tol:g}")
+        add(f"supercell - 1x1: {result.super_delta:+.3f} meV/A^2   tolerance {tol:g}")
         if result.reconstruction:
             add(f"RECONSTRUCTION: the {s1}x{s2} surface is lower; convergence checked in the "
                 f"supercell ({result.super_passes} pass(es)): {result.super_layers} layers, "
@@ -239,7 +245,7 @@ def text(config, result):
         + " 1/A")
     add(f"oriented bulk: eps = {result.eps_bulk:.6f} eV/atom, P = {result.bulk_pressure:.2f} kbar"
         "   (~0 if a is the equilibrium of these settings)")
-    add(f"tolerance: {tol:g} meV per surface atom (sigma * A / atoms per layer);  "
+    add(f"tolerance: {tol:g} meV/A^2 on sigma (layers: direct and fit; vacuum: direct);  "
         f"max_extra = {config.max_extra}")
     add("pw.x thresholds: " + "; ".join(
         f"{group}: " + ", ".join(f"{k} = {v:g}" for k, v in values.items())

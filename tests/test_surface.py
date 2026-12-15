@@ -9,8 +9,8 @@ import pytest
 
 from XSurf.config import Structure
 from XSurf.slab import build_slab, orient
-from XSurf.surface import (EV_PER_A2_IN_J_PER_M2, boettger, fit, per_surface_atom, relaxation,
-                           surface_energy)
+from XSurf.surface import (EV_PER_A2_IN_J_PER_M2, boettger, fit, growing_fits, per_surface_atom,
+                           relaxation, surface_energy)
 
 OLD = Path(__file__).resolve().parents[2] / "Au_Interface" / "slab_layers_vacuum_conv"
 AU = Structure("fcc", {"a": 4.08}, None, (("Au", (0, 0, 0)),))
@@ -47,6 +47,20 @@ def test_fit_two_points_has_no_errors():
     line = fit(n, e, 7.0)
     assert line.sigma == pytest.approx(0.05) and line.sigma_error is None
     assert fit([6], [1.0], 7.0) is None
+
+
+def test_growing_fits():
+    """For slab i, the fits through i..j, j = i+3 ... last (at least 4 slabs):
+    on the exact model every fit gives sigma; the last 3 slabs have none."""
+    n, e = model(range(3, 10))                         # 7 slabs
+    rows = growing_fits(n, e, 7.0)
+    assert [len(row) for row in rows] == [4, 3, 2, 1, 0, 0, 0]
+    assert all(s == pytest.approx(0.05) for row in rows for s in row)
+    # the first window of slab 0 is slabs 0-3, the last one all 7 slabs
+    noisy = e + np.array([0.0, 0.01, 0.0, 0.01, 0.0, 0.01, 0.0])
+    rows = growing_fits(n, noisy, 7.0)
+    assert rows[0][0] == pytest.approx(fit(n[:4], noisy[:4], 7.0).sigma)
+    assert rows[0][-1] == pytest.approx(fit(n, noisy, 7.0).sigma)
 
 
 @pytest.mark.skipif(not (OLD / "layers_convergence.dat").exists(),

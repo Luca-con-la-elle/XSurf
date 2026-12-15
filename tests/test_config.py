@@ -49,7 +49,7 @@ def test_base_input_and_defaults(write):
     assert (config.surface.rattle, config.surface.rattle_layers) == (0.05, 2)
     assert config.layers.values == [3, 4, 5, 6, 7]
     assert config.vacuum.values == [8, 10, 12, 14, 16] and config.vacuum.middle == 12
-    assert (config.sigma_tol, config.max_extra) == (DEFAULT_SIGMA_TOL, 10) == (5.0, 10)
+    assert (config.sigma_tol, config.max_extra) == (DEFAULT_SIGMA_TOL, 10) == (3.0, 10)
     assert config.thresholds == THRESHOLDS and config.qe == {}
     assert config.run_folder == write(BASE).parent / "Au"
     assert config.max_seconds == int(3600 * MAX_SECONDS_FRACTION)

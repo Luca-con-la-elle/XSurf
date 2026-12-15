@@ -53,7 +53,7 @@ cp input_short.yaml Au_111.yaml        # the same entries, one-line comments
 | `pseudo_dir`, `pseudos`, `dual`, `spin` | as in XBulk |
 | `ecutwfc`, `kpoints` | the values converged on the bulk (the grid of the primitive cell) |
 | `surface` | `miller` on the conventional cell (`[1,1,1]`, hexagonal also `[0,0,0,1]`); `termination`; `supercell` (`[2,2]` to look for reconstructions); `rattle`, `rattle_layers` |
-| `convergence` | the layer and vacuum sweeps (start, step, nstep), `sigma_meV_atom` (default 5), `max_extra` |
+| `convergence` | the layer and vacuum sweeps (start, step, nstep), `sigma_meV_A2` (default 3), `max_extra` |
 | `thresholds`, `qe` | pw.x settings, already at XSurf's defaults |
 | `outdir`, `cluster` | as in XBulk (`$XSURF_NAME` in the job script) |
 
@@ -87,10 +87,12 @@ Choose `termination` here when there is more than one (compounds, hcp(10-10), ..
 
 ### The convergence, in short
 
-- σ is converged on the energy per surface atom, σ·A/(atoms per layer): a point is converged
-  when at least 3 later points have been computed and all of them agree within
-  `sigma_meV_atom` (default 5 meV/atom: the surface energy oscillates with the number of
-  layers, docs/surface_energy.md, section 6).
+- σ itself is converged, in meV/Å²: a point is converged when at least 3 later points have
+  been computed and all of them agree within `sigma_meV_A2` (default 3 meV/Å², ≈ 7 % of σ of
+  Au: few layers on purpose; σ oscillates with the number of layers, so a tolerance below
+  ~1 meV/Å² may never converge: docs/surface_energy.md, section 6). For the layers the fit
+  (Fiorentini–Methfessel) must be converged too: the fits through the slabs N..N+3,
+  N..N+4, ..., N..last agree within the same tolerance. The vacuum: the direct σ only.
 - Layers first, at the vacuum in the middle of the vacuum sweep; then the vacuum at the chosen
   number of layers, each relax starting from the relaxed slab; then the most converged number
   of layers is computed at the chosen vacuum: if it disagrees, the layers are swept again
@@ -142,7 +144,8 @@ where it is (give more `--time`, or a larger `max_restarts`).
   - the slab: cell, stacking, termination, layer, symmetry of the faces;
   - σ at the converged slab in meV/Å², J/m² and meV per surface atom; the fit
     (Fiorentini–Methfessel) through the converged slabs compared with it;
-  - the layer sweep: σ, Boettger's σ, the relaxation energy (relaxes from the ideal slab), Δd12
+  - the layer sweep: σ, Boettger's σ, the fit from N to the last slab and the spread of the
+    growing fits from N (the second half of the rule), the relaxation energy (relaxes from the ideal slab), Δd12
     and Δd23 per number of layers; the vacuum sweep; the recheck;
   - the final relaxed slab as `CELL_PARAMETERS angstrom` and `ATOMIC_POSITIONS angstrom`, and
     its relaxation plane by plane (displacement from the bulk position, Δd_ij %, rumpling,
