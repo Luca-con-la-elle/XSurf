@@ -49,6 +49,10 @@ def test_whole_run(make_config, cluster):
     assert result.super_final is None and not result.reconstruction
     assert list(phases(config)) == ["0_bulk", "1_layers", "2_vacuum", "3_check_p1"]
     assert Log().entries[-1][3].startswith("DONE ")
+    # the run's own log, next to its calculations: the same lines as the global one
+    run_log = (config.run_folder / "Au.log").read_text().splitlines()
+    assert run_log[-1].endswith(f"DONE {config.run_folder / 'Au_results.txt'}")
+    assert len(run_log) == len([e for e in Log().entries if e[0] == "Au"])
 
 
 def test_each_slab_computed_once(make_config, cluster):
@@ -171,3 +175,77 @@ def test_recentre():
     assert (z.max() + z.min()) / 2 == pytest.approx(moved.cell[2, 2] / 2)
     assert np.allclose(moved.positions[:, :2], slab.positions[:, :2])
     assert list(moved.get_tags()) == list(slab.get_tags()) and moved.info["vacuum"] == 15.0
+
+
+def times_out(names, times):
+    """kind() for the fake cluster: the relaxes whose name contains one of
+    `names` are stopped by max_seconds the first `times` times."""
+    def kind(folder):
+        stopped = sum(1 for _ in folder.glob(f"{folder.name}.part*.pwo"))
+        return "timeout" if any(n in folder.name for n in names) and stopped < times else "ok"
+    return kind
+
+
+def test_restart_of_a_relax_stopped_by_max_seconds(make_config, cluster):
+    """The user's true_restart.sh in the daemon: the relax of 6 layers is
+    stopped twice by max_seconds; it is restarted with restart_mode = 'restart'
+    (same name, same outdir), its parts are kept, the run goes on to the same
+    result, and the relaxation energy comes from the first part."""
+    config = make_config()
+    status, result, _ = run_to_end(config, cluster, Model(offset=basic),
+                                   kind=times_out(["_N_6_vac_12_"], 2))
+    assert status == "done" and (result.layers, result.vacuum) == (6, 10.0)
+    point = [p for p in result.layer_points if p.layers == 6][0]
+    folder = config.run_folder / "1_layers" / point.name
+    assert sorted(f.name for f in folder.glob("*.pwo")) == [
+        f"{point.name}.part1.pwo", f"{point.name}.part2.pwo", f"{point.name}.pwo"]
+    assert "restart_mode     = 'restart'" in (folder / f"{point.name}.pwi").read_text()
+    events = [e for _, _, name, e in Log().entries if name == point.name]
+    submits = [e.split()[2:] for e in events if e.startswith("SUBMIT")]
+    assert submits == [[], ["restart", "1"], ["restart", "2"]]
+    assert Log().submissions("Au", "1_layers", point.name) == 1     # restarts do not count
+    assert point.relaxation * AREA_111 == pytest.approx(0.02, abs=1e-6)   # from part 1
+
+
+def test_too_many_restarts(make_config, cluster):
+    config = make_config(max_restarts=2)
+    status, why, _ = run_to_end(config, cluster, Model(offset=basic),
+                                kind=times_out(["_N_4_"], 10))
+    assert status == "failed" and "stopped by max_seconds after 2 restarts (max_restarts)" in why
+
+
+def test_new_start_goes_on_restarting(make_config, cluster):
+    """After a FAILED for too many restarts, a new "XSurf run" (e.g. with more
+    time in the job script) goes on restarting the same relax from where it
+    is: its parts are kept and the count starts again."""
+    config = make_config(max_restarts=1)
+    model = Model(offset=basic)
+    status, _, _ = run_to_end(config, cluster, model, kind=times_out(["_N_4_"], 2))
+    assert status == "failed"
+    Log().run_event(config, "RUN START again")
+    status, result, _ = run_to_end(config, cluster, model, kind=times_out(["_N_4_"], 2))
+    assert status == "done" and result.layers == 6
+    folder = next((config.run_folder / "1_layers").glob("*_N_4_*"))
+    assert len(list(folder.glob("*.part*.pwo"))) == 2
+
+
+def test_new_start_after_a_failure_is_from_scratch(make_config, cluster):
+    """A relax that FAILED for another reason (a pw.x error) starts again from
+    scratch at the new "XSurf run": restart_mode from_scratch, old parts removed."""
+    config = make_config()
+    model = Model(offset=basic)
+    calls = {"n": 0}
+
+    def kind(folder):
+        if "_N_4_" not in folder.name:
+            return "ok"
+        calls["n"] += 1
+        return "timeout" if calls["n"] == 1 else "error"
+    status, _, _ = run_to_end(config, cluster, model, kind=kind)
+    assert status == "failed"
+    folder = next((config.run_folder / "1_layers").glob("*_N_4_*"))
+    assert len(list(folder.glob("*.part*.pwo"))) == 1
+    Log().run_event(config, "RUN START again")
+    advance(config, Log(), dict(cluster.queue), run=cluster)
+    assert list(folder.glob("*.part*.pwo")) == []
+    assert "restart_mode     = 'from_scratch'" in (folder / f"{folder.name}.pwi").read_text()

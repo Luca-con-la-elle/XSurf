@@ -7,8 +7,8 @@ there, and its lattice, ecutwfc, dual and k-point grid are the input here.
 Details: [docs/slab_generation.md](docs/slab_generation.md) (the slab from the Miller indices),
 [docs/surface_energy.md](docs/surface_energy.md) (σ, the fit, the relaxation analysis).
 
-Status (2026-12-15): steps 0-4 committed; step 5 written (output.py, README.md; 290 tests),
-awaiting the user's commit. All five steps written. Next: the test cluster (section 7).
+Status (2026-12-15): steps 0-5 committed; automatic restarts of the relaxes written (294 tests),
+awaiting the user's commit. Next: the test cluster (section 7).
 
 ---
 
@@ -17,8 +17,8 @@ awaiting the user's commit. All five steps written. Next: the test cluster (sect
 - **The same spirit and architecture as XBulk** (its PLAN.md, section 1): YAML input, no checks of
   the input beyond "everything needed is there" and the k-grid symmetry; `cluster:` is the whole job
   script; job arrays; no state file: the daemon replays the sequence from the files at every beat;
-  pw.x's files in the user's `outdir`, never removed; only outputs `<prefix>_results.txt` and the
-  global log; SLURM states from squeue only; failures stop the run, `XSurf run` resubmits (at most
+  pw.x's files in the user's `outdir`, never removed; outputs `<prefix>_results.txt`, the
+  global log and the run's own log `<run>/<prefix>.log` (the same lines, user 2026-12-15); SLURM states from squeue only; failures stop the run, `XSurf run` resubmits (at most
   1 + max_extra times per calculation).
 - **A separate repository**, XBulk's modules **copied** and adapted (XBulk stays untouched while it is
   tested on the cluster); its own daemon and log in `~/.xsurf/`; command `XSurf`.
@@ -73,6 +73,13 @@ awaiting the user's commit. All five steps written. Next: the test cluster (sect
   the same N_1,2 and N_3 = ceil(|b_3|/Δk). Symmetry checked by `kpoints.check_grid` (from XBulk);
   the oriented bulk keeps the cubic symmetries that mix w with u, v, so when its grid breaks them it
   is computed with `nosym` (docs/surface_energy.md, section 2).
+- **Restarts** (user, 2026-12-15, from the user's `scripts/true_restart.sh`): short jobs (2 h,
+  1 GPU, `-nk 1`) wait little in the queue; a relax stopped by max_seconds is submitted again,
+  same input with `restart_mode = 'restart'`, same outdir; stopped parts kept as
+  `<name>.part<k>.pwo`; at most `max_restarts` (20) per "XSurf run" (`log.Log.restarts`), then
+  FAILED, and a new "XSurf run" goes on from where the relax is. Restarts do not count in the
+  1 + max_extra submissions from scratch. With disk_io = 'low' pw.x leaves in outdir
+  what the restart needs (the user's experience, 2026-12-15).
 - **Relax**: every atom free, fixed cell. The relaxation energy (E_first − E_final)/(2A) comes for
   free from the relaxes that start from the ideal slab (the layer sweep): only a column of the
   layer table (user, 2026-12-15); no unrelaxed σ is reported.
@@ -99,29 +106,28 @@ convergence:
   vacuum: {start: 8, step: 2, nstep: 4}       # Angstrom
   sigma_meV_atom: 5.0          # sigma*A per surface atom, meV/atom
   max_extra: 10
-bulk_modulus_GPa:              # optional: only for a note, Δa/a = −P/(3B) from the oriented bulk
 thresholds: / qe: / run_dir: / outdir: / cluster:              # as XBulk
 ```
 
-The bulk modulus is not needed for σ. It is optional, and it only turns the pressure of the oriented
-bulk (≈ 0 if the lattice parameter is the equilibrium one of these settings) into an error on a.
+No bulk modulus (removed by the user, 2026-12-15): σ does not need it; the pressure of the oriented
+bulk (≈ 0 if the lattice parameter is the equilibrium one of these settings) is in the results.
 
 ## 4. Outputs
 
-`<run>/<prefix>_results.txt` (and the global log `~/.xsurf/xsurf.log`):
+`<run>/<prefix>_results.txt` (and the logs: `~/.xsurf/xsurf.log`, `<run>/<prefix>.log`):
 - the slab: u, v, the checks, planes and stacking, termination, symmetric / polar notes;
 - σ(N): direct (relaxed), Boettger, relaxation energy (layer sweep only); σ(V); the fit
   (σ_fit vs σ(N*), ε_fit vs ε_bulk); N*, V*, k-grids; σ in meV/Å² and J/m²;
 - the final 1x1 slab (and the NxM one): `CELL_PARAMETERS angstrom` + `ATOMIC_POSITIONS`, ready for pw.x;
 - the relaxation analysis (docs/surface_energy.md, section 8): per plane Δz, d_ij, Δd_ij %, rumpling,
   lateral displacement, top/bottom asymmetry; Δd12 and Δd23 against N;
-- notes: UPF / dual (as XBulk), pressure of the oriented bulk (and Δa/a with B).
+- notes: UPF / dual (as XBulk), energy and pressure of the oriented bulk.
 
 ## 5. Modules
 
 | module | origin | does |
 |---|---|---|
-| `slurm.py`, `log.py`, `daemon.py` | XBulk, renamed (`$XSURF_NAME`, jobs `XS_`, `~/.xsurf/`) | job arrays, squeue, the global log, the daemon |
+| `slurm.py`, `log.py`, `daemon.py` | XBulk, renamed (`$XSURF_NAME`, jobs `XS_`, `~/.xsurf/`) | job arrays, squeue, the global log and the run logs, the daemon |
 | `cli.py` | XBulk + `show` | `XSurf show / run / stop / status / daemon` |
 | `lattice.py`, `kpoints.py` | XBulk | conventional and primitive cells, k-grid symmetry |
 | `parser.py` | XBulk, scf + relax, + first scf energy | pw.x output (pressure required only for the bulk scf) |

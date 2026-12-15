@@ -81,6 +81,7 @@ DEFAULT_SIGMA_TOL = 5.0        # meV per surface atom (user, 2026-12-14; docs/su
 DEFAULT_MAX_EXTRA = 10         # points that may be added to a sweep, as XBulk
 DEFAULT_RATTLE = 0.05          # Angstrom, largest random displacement in the supercell
 DEFAULT_RATTLE_LAYERS = 2      # outer layers per face that are rattled (at most N // 2)
+DEFAULT_MAX_RESTARTS = 20      # restarts of a relax stopped by max_seconds (the user's true_restart.sh)
 
 
 class ConfigError(ValueError):
@@ -160,10 +161,10 @@ class Config:
     vacuum: Sweep                  # Angstrom
     sigma_tol: float               # meV per surface atom (sigma * A / atoms per layer)
     max_extra: int                 # points that may be added to a sweep
-    bulk_modulus: float | None     # GPa, optional: only for a note in the results
     thresholds: dict               # {"scf": {...}, "relax": {...}}, see THRESHOLDS
     qe: dict                       # {namelist: {key: value}}: free pw.x settings
     cluster: str                   # the job script, as written by the user
+    max_restarts: int              # restarts of a relax stopped by max_seconds (workflow.Replay.group)
     run_dir: Path                  # parent of the run folder
     outdir: Path                   # parent of pw.x's outdirs (e.g. on $SCRATCH)
     source: Path | None = None     # the YAML file that was read
@@ -320,7 +321,7 @@ def load_config(path):
     from the folder of the YAML. Optional entries get their default: prefix
     (file name), starting_magnetization ({}), surface.termination (0),
     supercell ([1, 1]), rattle, rattle_layers, sigma_meV_atom, max_extra,
-    bulk_modulus_GPa (None), thresholds (THRESHOLDS), qe ({}), run_dir (the
+    max_restarts (20), thresholds (THRESHOLDS), qe ({}), run_dir (the
     YAML's folder). Used by cli.py and daemon.beat.
     """
     path = Path(path).resolve()
@@ -351,7 +352,6 @@ def load_config(path):
                   for group, defaults in THRESHOLDS.items()}
     qe = {namelist: {str(k).lower(): _value(v) for k, v in _given(values).items()}
           for namelist, values in _given(data.get("qe")).items()}
-    modulus = data.get("bulk_modulus_GPa")
 
     config = Config(
         structure=structure,
@@ -368,10 +368,10 @@ def load_config(path):
         vacuum=_sweep(conv["vacuum"], "convergence.vacuum", float),
         sigma_tol=float(conv.get("sigma_meV_atom", DEFAULT_SIGMA_TOL)),
         max_extra=int(conv.get("max_extra", DEFAULT_MAX_EXTRA)),
-        bulk_modulus=None if modulus is None else float(modulus),
         thresholds=thresholds,
         qe=qe,
         cluster=str(data["cluster"]),
+        max_restarts=int(data.get("max_restarts", DEFAULT_MAX_RESTARTS)),
         run_dir=_folder(data.get("run_dir", "."), base),
         outdir=_folder(data["outdir"], base),
         source=path,

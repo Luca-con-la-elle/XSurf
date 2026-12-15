@@ -16,7 +16,7 @@ before "DONE" in the log), as in XBulk. Plain text, for a person to read:
   7. the supercell, if any: its surface energy against the 1x1 one
      (reconstruction?), its structure and relaxation;
   8. the parameters: k-point grids, ecutwfc, dual with the UPF note,
-     tolerance, thresholds, notes (pressure of the oriented bulk).
+     tolerance, thresholds, the energy and pressure of the oriented bulk.
 
 The UPF files are read here and only here, for the note on dual (as XBulk).
 """
@@ -238,8 +238,7 @@ def text(config, result):
                                         spacings(final.relaxed.cell.array, result.grid)[:2])
         + " 1/A")
     add(f"oriented bulk: eps = {result.eps_bulk:.6f} eV/atom, P = {result.bulk_pressure:.2f} kbar"
-        + (f"  -> da/a = -P/(3B) = {-result.bulk_pressure / 10 / (3 * config.bulk_modulus) * 100:+.3f} %"
-           f" (B = {config.bulk_modulus:g} GPa)" if config.bulk_modulus else ""))
+        "   (~0 if a is the equilibrium of these settings)")
     add(f"tolerance: {tol:g} meV per surface atom (sigma * A / atoms per layer);  "
         f"max_extra = {config.max_extra}")
     add("pw.x thresholds: " + "; ".join(

@@ -44,8 +44,6 @@ convergence:                       # R
   sigma_meV_atom: 5.0              # O  tolerance: sigma * A per surface atom, meV
   max_extra: 10                    # O  points that may be added to a sweep
 
-bulk_modulus_GPa:                  # O  only for a note: da/a = -P / 3B of the oriented bulk
-
 thresholds:                        # O  pw.x thresholds (defaults shown)
   scf:
     conv_thr: 1.0e-10              #    Ry
@@ -73,6 +71,8 @@ qe:                                # O  any pw.x setting, by namelist, as it is 
   ions:
     ion_dynamics: bfgs
 
+max_restarts: 20                   # O  restarts of a relax stopped by max_seconds (restart_mode = 'restart')
+
 run_dir:                           # O  parent of the run folder; default: folder of this file
 outdir:                            # R  pw.x's files, e.g. $SCRATCH/xsurf; never removed by XSurf
 
@@ -83,7 +83,7 @@ cluster: |
   #!/bin/bash
   #SBATCH --account=MY_ACCOUNT
   #SBATCH --partition=boost_usr_prod
-  #SBATCH --time=04:00:00
+  #SBATCH --time=02:00:00
   #SBATCH --nodes=1
   #SBATCH --ntasks-per-node=1
   #SBATCH --cpus-per-task=8

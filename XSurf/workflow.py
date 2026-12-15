@@ -38,6 +38,18 @@ ideal slab (slab.build_slab). A supercell starts from that 1x1 slab repeated
 and rattled. Deterministic: the walk always meets the calculations in the same
 order, so the replay writes the same inputs.
 
+Restarts (the user's true_restart.sh, 2026-12-15: short jobs wait little in the
+queue): a relax that pw.x stopped at max_seconds ("Maximum CPU time exceeded",
+no "bfgs converged") is submitted again with the same input and
+restart_mode = 'restart', so that pw.x goes on from the files it left in its
+outdir (one per calculation, never removed). The output of each stopped part
+is kept as <name>.part<k>.pwo (the relaxation energy takes the first energy of
+part 1). The log says "SUBMIT <job>_<task> restart <k>": at most
+config.Config.max_restarts restarts per start of the run (log.Log.restarts);
+then the run stops, and a new "XSurf run" (e.g. with more time in the job
+script) goes on restarting the same relax from where it is. Restarts do not
+count in the 1 + max_extra submissions from scratch.
+
 Each calculation lives in <run folder>/<phase>/<name>/ (<name>.pwi, <name>.pwo),
 its pw.x outdir in <outdir>/<prefix>/<phase>/<name>/ (never removed);
 <name> is qe_input.calculation_name. Every event goes to the global log (log.Log).
@@ -182,9 +194,11 @@ class Replay:
         """The outputs (parser.PwOutput) of calcs, in order, once all are good.
         As XBulk's Replay.group (same states, same log events, at most
         1 + max_extra submissions), with each calculation in its own phase
-        folder: the missing ones are submitted as one job array per phase."""
+        folder: the missing ones are submitted as one job array per phase.
+        A relax stopped by max_seconds is restarted (module docstring)."""
         prefix = self.config.prefix
         outputs, missing, waiting = {}, [], False
+        restarts = set()                   # keys of the calculations to restart
         for calc in calcs:
             key = (calc.phase, calc.name)
             if key in outputs:
@@ -203,6 +217,16 @@ class Replay:
                 if last != "OK":
                     self.log.write(self.config, calc.phase, calc.name, "OK")
                 outputs[key] = output
+            elif output is not None and calc.kind == "relax" and output.time_limit \
+                    and not output.relax_converged:
+                done = self.log.restarts(prefix, calc.phase, calc.name, self.log.last_start(prefix))
+                if done >= self.config.max_restarts:
+                    why = f"stopped by max_seconds after {done} restarts (max_restarts)"
+                    if not (last or "").startswith("FAILED"):
+                        self.log.write(self.config, calc.phase, calc.name, f"FAILED {why}")
+                    raise Failed(f"{calc.phase}/{calc.name}: {why}")
+                restarts.add(key)
+                missing.append(calc)
             elif submit is None or submit[0] < self.log.last_start(prefix):
                 times = self.log.submissions(prefix, calc.phase, calc.name)
                 if times > self.config.max_extra:
@@ -217,32 +241,53 @@ class Replay:
                     self.log.write(self.config, calc.phase, calc.name, f"FAILED {why}")
                 raise Failed(f"{calc.phase}/{calc.name}: {why}")
         if missing:
-            self._submit(missing)
+            self._submit(missing, restarts)
             waiting = True
         if waiting:
             raise Wait
         return [outputs[(c.phase, c.name)] for c in calcs]
 
-    def _submit(self, missing):
+    def parts(self, calc):
+        """How many stopped parts of a relax are kept (<name>.part<k>.pwo): the
+        restarts already made. Used by group and _submit."""
+        folder = self.folder / calc.phase / calc.name
+        return sum(1 for _ in folder.glob(f"{calc.name}.part*.pwo")) if folder.exists() else 0
+
+    def _submit(self, missing, restarts=()):
         """Write the inputs of the missing calculations and submit them, one
-        job array per phase; SUBMIT <job>_<task> in the log for each."""
+        job array per phase; SUBMIT <job>_<task> in the log for each.
+        restarts: keys (phase, name) of relaxes stopped by max_seconds: their
+        output becomes <name>.part<k>.pwo and their input gets
+        restart_mode = 'restart' (log: "SUBMIT <job>_<task> restart <k>"). The
+        others start from scratch: an old output and old parts are removed (a
+        new start, e.g. after a FAILED and a new "XSurf run")."""
         phases = list(dict.fromkeys(c.phase for c in missing))
         for phase in phases:
-            names = []
+            names, notes = [], []
             for calc in (c for c in missing if c.phase == phase):
                 folder = self.folder / phase / calc.name
                 folder.mkdir(parents=True, exist_ok=True)
-                (folder / f"{calc.name}.pwo").unlink(missing_ok=True)     # an old, failed output
+                pwo = folder / f"{calc.name}.pwo"
+                restart = (phase, calc.name) in restarts
+                if restart:
+                    part = self.parts(calc) + 1
+                    pwo.rename(folder / f"{calc.name}.part{part}.pwo")
+                    notes.append(f" restart {part}")
+                else:
+                    pwo.unlink(missing_ok=True)                       # an old, failed output
+                    for old in folder.glob(f"{calc.name}.part*.pwo"):
+                        old.unlink()
+                    notes.append("")
                 outdir = self.outdir(phase, calc.name)
                 outdir.mkdir(parents=True, exist_ok=True)
                 (folder / f"{calc.name}.pwi").write_text(
                     pw_input(self.config, calc.atoms, calc.kpoints, calc.kind, calc.name,
-                             outdir=outdir, nosym=calc.nosym))
+                             outdir=outdir, nosym=calc.nosym, restart=restart))
                 names.append(calc.name)
             job = slurm.submit(self.folder / slurm.JOB_SCRIPT, self.folder / phase,
                                f"XS_{self.config.prefix}_{phase}", names, run=self.run)
-            for task, name in enumerate(names):
-                self.log.write(self.config, phase, name, f"SUBMIT {job}_{task}")
+            for task, (name, note) in enumerate(zip(names, notes)):
+                self.log.write(self.config, phase, name, f"SUBMIT {job}_{task}{note}")
 
     # ------------------------------------------------------------- the calculations
 
@@ -296,12 +341,16 @@ class Replay:
             s1, s2 = calc.supercell
             area = self.area * s1 * s2
             layer_atoms = output.n_atoms / calc.layers
+            first = output.first_energy
+            part1 = self.folder / calc.phase / calc.name / f"{calc.name}.part1.pwo"
+            if part1.exists():                     # restarted: the start is in part 1
+                first = read_output(part1, "relax").first_energy
             out.append(Point(
                 calc.layers, calc.vacuum, calc.supercell, calc.phase, calc.name, output.n_atoms,
                 output.energy, calc.atoms, relaxed,
                 per_surface_atom(output.energy, output.n_atoms, self.eps, layer_atoms) * 1000,
                 surface_energy(output.energy, output.n_atoms, self.eps, area),
-                (output.first_energy - output.energy) / (2 * area) if calc.ideal else None))
+                (first - output.energy) / (2 * area) if calc.ideal else None))
             if calc.supercell == (1, 1):
                 self.relaxed.setdefault((calc.layers, calc.vacuum), relaxed)
         return out

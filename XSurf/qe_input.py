@@ -80,12 +80,13 @@ def calculation_name(config, calculation, kpoints, layers=None, vacuum=None, sup
             f"_{calculation}")
 
 
-def _settings(config, calculation, prefix, outdir, nosym):
+def _settings(config, calculation, prefix, outdir, nosym, restart=False):
     """The pw.x settings, grouped by namelist. Used by pw_input.
     Later steps win, as in XBulk: DEFAULTS, max_seconds (config.Config.max_seconds),
     the "qe" section, the "thresholds" section, then XSurf's own keys
     (calculation, prefix, outdir, pseudo_dir, ecutwfc, ecutrho, spin, tstress
-    for the bulk, nosym when kpoint_grids asks for it)."""
+    for the bulk, nosym when kpoint_grids asks for it, restart_mode = 'restart'
+    for the restart of a relax stopped by max_seconds)."""
     settings = {name: dict(DEFAULTS.get(name, {})) for name in NAMELISTS}
     if config.max_seconds is not None:
         settings["control"]["max_seconds"] = config.max_seconds
@@ -106,6 +107,8 @@ def _settings(config, calculation, prefix, outdir, nosym):
     settings["system"].update(SPIN[config.spin])
     if nosym:
         settings["system"]["nosym"] = True
+    if restart:
+        settings["control"]["restart_mode"] = "restart"
     return settings
 
 
@@ -120,7 +123,8 @@ def _set_magnetization(text, values):
     return text.replace("&SYSTEM\n", "&SYSTEM\n" + lines)
 
 
-def pw_input(config, atoms, kpoints, calculation, prefix, outdir="./tmp", nosym=False):
+def pw_input(config, atoms, kpoints, calculation, prefix, outdir="./tmp", nosym=False,
+             restart=False):
     """The text of one pw.x input file.
 
     config:      from config.load_config
@@ -131,6 +135,8 @@ def pw_input(config, atoms, kpoints, calculation, prefix, outdir="./tmp", nosym=
     prefix:      pw.x prefix (calculation_name)
     outdir:      pw.x's outdir (workflow.Replay.outdir: the calculation's folder in the user's outdir)
     nosym:       the fourth result of slab.kpoint_grids, for the oriented bulk
+    restart:     restart_mode = 'restart': pw.x goes on from the files it left in
+                 outdir when max_seconds stopped it (workflow.Replay._submit)
     The grid is checked (kpoints.check_grid) unless nosym. Used by workflow.Replay._submit.
     """
     if not nosym:
@@ -139,7 +145,7 @@ def pw_input(config, atoms, kpoints, calculation, prefix, outdir="./tmp", nosym=
     # No constraints: in a relax every atom is free (symmetric slab, user 2026-12-14)
     write_espresso_in(
         buffer, atoms,
-        input_data=_settings(config, calculation, prefix, outdir, nosym),
+        input_data=_settings(config, calculation, prefix, outdir, nosym, restart),
         pseudopotentials=config.pseudos,
         kpts=kpoints, koffset=(0, 0, 0),     # no shift: the grid contains Gamma
         crystal_coordinates=True)

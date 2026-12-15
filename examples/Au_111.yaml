@@ -23,13 +23,12 @@ convergence:
   vacuum: {start: 8.0, step: 2.0, nstep: 4}   # 8 ... 16 A; layers at 12 A
   sigma_meV_atom: 5.0
   max_extra: 10
-bulk_modulus_GPa: 147                    # Au_Interface/step_3 vdw_none: only for a note
 outdir: $SCRATCH/xsurf
 cluster: |
   #!/bin/bash
   #SBATCH --account=MY_ACCOUNT
   #SBATCH --partition=boost_usr_prod
-  #SBATCH --time=04:00:00
+  #SBATCH --time=02:00:00
   #SBATCH --nodes=1
   #SBATCH --ntasks-per-node=1
   #SBATCH --cpus-per-task=8

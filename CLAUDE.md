@@ -25,16 +25,18 @@ its modules copied and adapted (do not import from XBulk, do not change XBulk fr
 - Every new module comes with pytest tests. Tell me when a stage is complete so I can commit.
 
 ## Where we are
-- 2026-12-15: steps 0-4 committed; step 5 written (output.py, README.md; 290 tests), awaiting the
-  user's commit. All steps written; never run on a real cluster: next the test cluster
-  (PLAN.md, section 7: Au(111) 1x1 small to DONE, then 2x2 rattled).
+- 2026-12-15: steps 0-5 committed; automatic restarts of relaxes stopped by max_seconds written
+  (PLAN.md section 2; 294 tests), awaiting the user's commit. Never run on a real cluster: next
+  the test cluster (TESI/prove_XSurf/README.md).
+- Jobs: 1 GPU, 8 CPUs, `pw.x -nk 1`, 2 hours (the user's practice): restarts do the rest.
 - The global log is ~/.xsurf/xsurf.log ($XSURF_HOME in the tests); job script variable $XSURF_NAME.
 
 ## Principles (the user's, as in XBulk; do not add what XBulk removed)
 - No checks of the input beyond "everything needed is there" and the k-grid symmetry. The checks of
   the generated slab (slab.check_slab) are not input checks: a failure is a bug of XSurf.
 - `cluster:` is the whole job script; XSurf adds 2 lines ($XSURF_NAME) and sbatch options.
-- Only outputs: `<run>/<prefix>_results.txt` and the global log `~/.xsurf/xsurf.log`.
+- Only outputs: `<run>/<prefix>_results.txt`, the global log `~/.xsurf/xsurf.log` and the run's
+  log `<run>/<prefix>.log` (the same lines, written by log.Log.write; user 2026-12-15).
 - SLURM states from `squeue` only (never sacct). No state file, no locks, no mails, no retries yet.
 - Slab: ASE + spglib, NO pymatgen (user, 2026-12-14); planes counted by XSurf; 2D cell
   Gauss-reduced, γ in 90°-120° (120° for hexagonal nets, the user's convention); symmetric slab,

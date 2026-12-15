@@ -18,6 +18,10 @@ physics (Model):
   the outermost plane of each face moved towards the centre so that the first
   spacing is `contraction` times the second one (the same answer if the input
   is already relaxed: the relaxes of the vacuum sweep start from relaxed slabs).
+- a relax that runs out of time (kind "timeout"): only its first energy and
+  "Maximum CPU time exceeded", as pw.x at max_seconds; a restart
+  (restart_mode = 'restart') starts from the middle of the relax: its first
+  energy is only a tenth of relax_energy above the final one.
 """
 
 import re
@@ -93,6 +97,7 @@ def read_input(path):
         label, *xyz = line.split()[:4]
         atoms.append((label, [float(x) for x in xyz]))
     return {"calculation": re.search(r"calculation\s*=\s*'([\w-]+)'", text)[1],
+            "restart": "restart_mode     = 'restart'" in text,
             "kpoints": tuple(int(n) for n in text.split("K_POINTS automatic\n")[1].split()[:3]),
             "cell": np.array([[float(x) for x in row.split()] for row in cell]),
             "atoms": atoms}
@@ -111,7 +116,8 @@ def planes_of(z, tolerance=0.3):
 
 def fake_output(model, inp, kind="ok"):
     """Text of a pw.x output for the input inp, following model.
-    kind: "ok", or "error" (a pw.x error, tests/data/input_error.pwo)."""
+    kind: "ok", "error" (a pw.x error, tests/data/input_error.pwo) or
+    "timeout" (a relax stopped by max_seconds)."""
     if kind == "error":
         return (DATA / "input_error.pwo").read_text()
     cell = inp["cell"]
@@ -134,7 +140,11 @@ def fake_output(model, inp, kind="ok"):
         layer_atoms = n / layers
         e = model.e_surface + model.offset(layers, round(vacuum, 1), supercell) / 1000
         energy = n * model.eps + 2 * layer_atoms * e
-        first = energy + 2 * layer_atoms * model.relax_energy
+        first = energy + 2 * layer_atoms * model.relax_energy * (0.1 if inp["restart"] else 1.0)
+        if kind == "timeout":
+            lines += [f"!    total energy              = {first / Ry:20.10f} Ry",
+                      "     Maximum CPU time exceeded", "   JOB DONE."]
+            return "\n".join(lines) + "\n"
         # relaxed: d12 = contraction * d23 on both faces
         new = z.copy()
         if layers >= 3:

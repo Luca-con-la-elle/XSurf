@@ -33,6 +33,7 @@
 #   4. supercell       (only if asked) the converged slab NxM, rattled, relaxed;
 #                      a lower surface energy = a reconstruction -> 5. recheck there
 #   Output: <run_dir>/<prefix>/<prefix>_results.txt; every event in ~/.xsurf/xsurf.log
+#   and in the run's own log <run_dir>/<prefix>/<prefix>.log
 #
 # YAML SYNTAX IN SHORT
 #   key: value              one setting. Indentation (SPACES, never tabs) puts a key
@@ -235,15 +236,6 @@ convergence:
 
 
 # =============================================================================
-# bulk_modulus_GPa                                           OPTIONAL
-# =============================================================================
-# Only for a note in the results: the pressure P of the oriented bulk turned
-# into the error on the lattice parameter, da/a = -P / (3 B). P is ~0 if the
-# lattice parameter of "structure" is the equilibrium one of these settings.
-bulk_modulus_GPa:
-
-
-# =============================================================================
 # thresholds                                                 OPTIONAL
 # =============================================================================
 # pw.x convergence thresholds; the values below are the defaults.
@@ -306,9 +298,22 @@ qe:
 # run_dir                                                    OPTIONAL
 # =============================================================================
 # Default: the folder of this file. The run lives in <run_dir>/<prefix>/
-# (job.sh, one folder per phase and per calculation with <name>.pwi / .pwo,
+# (job.sh, <prefix>.log, one folder per phase and per calculation with <name>.pwi / .pwo,
 # <prefix>_results.txt). pw.x's own files are NOT here: see outdir.
 run_dir:
+
+
+# =============================================================================
+# max_restarts                                               OPTIONAL
+# =============================================================================
+# Default 20. Short jobs wait little in the queue (e.g. 2 hours), but a relax of
+# a thick slab may need more: pw.x stops at max_seconds (90 % of the job's
+# --time), writing what it needs to go on in its outdir. XSurf then submits the
+# SAME relax again with restart_mode = 'restart' (the user's true_restart.sh),
+# up to max_restarts times per "XSurf run"; the output of each stopped part is
+# kept as <name>.part<k>.pwo. After max_restarts the run stops (FAILED); a new
+# "XSurf run" goes on restarting from where the relax is.
+max_restarts: 20
 
 
 # =============================================================================
@@ -326,14 +331,15 @@ outdir:
 # submits it as a job array and adds two lines (XSURF_NAME=<calculation>, cd
 # into its folder). The pw.x line must read $XSURF_NAME.pwi and write
 # $XSURF_NAME.pwo. Do not write --job-name, --chdir, --array, --output, --error.
-# #SBATCH --time sets pw.x's max_seconds (90 % of it). Relaxes of slabs are much
-# longer than a bulk scf: give enough time.
+# #SBATCH --time sets pw.x's max_seconds (90 % of it). A relax longer than that
+# is restarted by XSurf (max_restarts): short jobs (2 hours) are fine.
+# One GPU and pw.x -nk 1: the GPU does the work, not the pools.
 # Example: leonardo (CINECA), GPU partition, QE 7.4.1.
 cluster: |
   #!/bin/bash
   #SBATCH --account=MY_ACCOUNT
   #SBATCH --partition=boost_usr_prod
-  #SBATCH --time=04:00:00
+  #SBATCH --time=02:00:00
   #SBATCH --nodes=1
   #SBATCH --ntasks-per-node=1
   #SBATCH --cpus-per-task=8

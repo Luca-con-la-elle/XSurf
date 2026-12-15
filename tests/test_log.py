@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from XSurf.log import NO_POINT, SEPARATOR, Log, default_path
+from XSurf.log import NO_POINT, SEPARATOR, Log, default_path, run_log_path
 
 # What Log.write reads from a config: prefix, elements, pseudos
 AU = SimpleNamespace(prefix="Au", elements=("Au",), pseudos={"Au": "Au.upf"})
@@ -64,3 +64,19 @@ def test_active_runs_and_jobs(log):
 def test_note(log):
     log.note("squeue failed")
     assert log.entries[-1] == (NO_POINT, "daemon", NO_POINT, "squeue failed")
+
+
+def test_run_log(log, tmp_path):
+    """Each line of a run also goes to <run folder>/<prefix>.log; the daemon's
+    notes and objects without a run folder only to the global log."""
+    au = SimpleNamespace(prefix="Au", elements=("Au",), pseudos={"Au": "Au.upf"},
+                         run_folder=tmp_path / "runs" / "Au")
+    log.run_event(au, "RUN START /x/Au.yaml")
+    log.write(au, "1_layers", NAME, "SUBMIT 1000_0")
+    log.write(AU, "1_layers", NAME, "OK")              # no run folder: global only
+    log.note("squeue failed")
+    run_log = tmp_path / "runs" / "Au" / "Au.log"
+    assert run_log_path(au) == run_log and run_log_path(AU) is None
+    lines = run_log.read_text().splitlines()
+    assert len(lines) == 2 and lines == log.path.read_text().splitlines()[:2]
+    assert lines[1].endswith("SUBMIT 1000_0")

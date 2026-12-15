@@ -54,7 +54,6 @@ cp input_short.yaml Au_111.yaml        # the same entries, one-line comments
 | `ecutwfc`, `kpoints` | the values converged on the bulk (the grid of the primitive cell) |
 | `surface` | `miller` on the conventional cell (`[1,1,1]`, hexagonal also `[0,0,0,1]`); `termination`; `supercell` (`[2,2]` to look for reconstructions); `rattle`, `rattle_layers` |
 | `convergence` | the layer and vacuum sweeps (start, step, nstep), `sigma_meV_atom` (default 5), `max_extra` |
-| `bulk_modulus_GPa` | optional: only to turn the pressure of the oriented bulk into an error on a |
 | `thresholds`, `qe` | pw.x settings, already at XSurf's defaults |
 | `outdir`, `cluster` | as in XBulk (`$XSURF_NAME` in the job script) |
 
@@ -106,8 +105,11 @@ Choose `termination` here when there is more than one (compounds, hcp(10-10), ..
 
 As in XBulk: the whole job script after `cluster: |`; the pw.x line reads `$XSURF_NAME.pwi` and
 writes `$XSURF_NAME.pwo`; no `--job-name`, `--chdir`, `--array`, `--output`, `--error`.
-`#SBATCH --time` sets pw.x's `max_seconds` (90 %). Slab relaxes are much longer than a bulk
-scf: give them enough time and nodes.
+`#SBATCH --time` sets pw.x's `max_seconds` (90 %). Keep the jobs short (e.g. 2 hours, 1 GPU,
+`pw.x -nk 1`): they wait little in the queue. A relax that does not finish in time is stopped
+by pw.x at `max_seconds` and **restarted automatically** with `restart_mode = 'restart'` from
+the files in its outdir, up to `max_restarts` times (default 20); each stopped part is kept as
+`<name>.part<k>.pwo`, and the log says `SUBMIT <job>_<task> restart <k>`.
 
 ## 4. Run
 
@@ -129,7 +131,9 @@ and it goes on. Automatic restart, in `crontab -e`:
 
 A calculation that fails stops the run (`FAILED ...` in the log): look at its `.pwo` and
 `slurm-<job>_<task>.out`, fix what is needed, then `XSurf run` again (good calculations kept,
-each calculation submitted at most 1 + `max_extra` times).
+each calculation submitted from scratch at most 1 + `max_extra` times). A relax stopped more
+than `max_restarts` times also stops the run; `XSurf run` again goes on restarting it from
+where it is (give more `--time`, or a larger `max_restarts`).
 
 ## 5. What you get
 
@@ -144,8 +148,9 @@ each calculation submitted at most 1 + `max_extra` times).
     lateral displacement, top/bottom asymmetry);
   - the supercell (if asked): its σ against the 1x1 one, RECONSTRUCTION or not, its structure;
   - k-point grids, ecutwfc / ecutrho / dual with what the UPF files suggest, the oriented bulk
-    (energy, pressure, Δa/a), tolerance, thresholds.
-- **the log**: `~/.xsurf/xsurf.log`, one line per event, as XBulk's.
+    (energy, pressure), tolerance, thresholds.
+- **the logs**: `~/.xsurf/xsurf.log`, one line per event of every run, as XBulk's; and the
+  same lines of this run only in `<run_dir>/<prefix>/<prefix>.log`, next to its calculations.
 
 The run folder `<run_dir>/<prefix>/`:
 
@@ -157,6 +162,7 @@ job.sh
 4_super/  5_super_check_p1/      the supercell and its checks
 <phase>/<name>/<name>.pwi, .pwo  one folder per calculation
 <prefix>_results.txt
+<prefix>.log                     the log of this run
 ```
 
 A slab is computed once: a later phase that needs it (e.g. the vacuum sweep at the layer sweep's

@@ -3,8 +3,14 @@
 Copied from XBulk (log.py, 2026-12-15) with the names changed (~/.xsurf,
 $XSURF_HOME). XSurf has its own log and daemon: XBulk and XSurf runs never mix.
 
-It is the only file XSurf keeps besides the runs' own folders (decision of
-2026-12-12): no state file. One line per event:
+Besides the runs' own folders it is the only file XSurf keeps (decision of
+2026-12-12): no state file. Each line of a run is ALSO appended to the run's own
+log, <run folder>/<prefix>.log (user, 2026-12-15: the history of a run next to
+its calculations; run_log_path). The global log stays the one that is read
+back (active runs, submissions): the run log is only for the user. The
+messages of the daemon itself (Log.note) and the ERROR of a run whose YAML
+cannot be read (no run folder known) go only to the global log.
+One line per event:
 
     2026-12-15 10:00:00 | Au | Au | Au.upf | 1_layers | Au_111_t0_N_3_vac_12_1x1_k_16_16_1_relax | SUBMIT 1000_0
     time                | prefix | elements | pseudopotentials | phase | point | event
@@ -12,7 +18,8 @@ It is the only file XSurf keeps besides the runs' own folders (decision of
 - run events have phase and point "-": "RUN START <yaml>", "DONE <results file>", "FAILED <why>",
   "STOP"; the latest one says whether the run is active (active_runs: the
   daemon's list of runs, daemon.beat);
-- calculation events: "SUBMIT <job>_<task>", "RUNNING", "OK", "FAILED <why>";
+- calculation events: "SUBMIT <job>_<task>" ("SUBMIT <job>_<task> restart <k>" for
+  the k-th restart of a relax stopped by max_seconds), "RUNNING", "OK", "FAILED <why>";
   the phase is the folder of the calculation (workflow.py), the point its name;
 - "ERROR <why>": a run that cannot be advanced (e.g. its YAML cannot be read),
   written once by the daemon; the run stays active and is tried at every beat;
@@ -46,6 +53,14 @@ class _NoRun:
 _NO_RUN = _NoRun()
 
 
+def run_log_path(config):
+    """<run folder>/<prefix>.log: the log of one run (config.Config.run_folder),
+    or None for an object without a run folder (Log.note, the ERROR of a run
+    whose YAML cannot be read, daemon.beat). Used by Log.write."""
+    folder = getattr(config, "run_folder", None)
+    return None if folder is None else Path(folder) / f"{config.prefix}.log"
+
+
 def default_path():
     """~/.xsurf/xsurf.log, or $XSURF_HOME/xsurf.log (the tests set XSURF_HOME)."""
     return Path(os.environ.get("XSURF_HOME") or Path.home() / ".xsurf") / "xsurf.log"
@@ -66,14 +81,18 @@ class Log:
                     self.entries.append((fields[1], fields[4], fields[5], fields[6]))
 
     def write(self, config, phase, point, event):
-        """Append one line: config gives prefix, elements and pseudopotentials."""
+        """Append one line to the global log and to the run's log (run_log_path):
+        config gives prefix, elements, pseudopotentials and the run folder."""
         event = event.replace("|", "/").replace("\n", " ")
         pseudos = ",".join(config.pseudos[e] for e in config.elements)
         fields = [time.strftime("%Y-%m-%d %H:%M:%S"), config.prefix, ",".join(config.elements),
                   pseudos, phase, point, event]
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        with self.path.open("a") as file:
-            file.write(SEPARATOR.join(fields) + "\n")
+        line = SEPARATOR.join(fields) + "\n"
+        for path in (self.path, run_log_path(config)):
+            if path is not None:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                with path.open("a") as file:
+                    file.write(line)
         self.entries.append((config.prefix, phase, point, event))
 
     def note(self, text):
@@ -113,10 +132,20 @@ class Log:
         return i, job, int(task)
 
     def submissions(self, prefix, phase, point):
-        """How many times a calculation has been submitted (SUBMIT lines).
+        """How many times a calculation has been submitted from scratch (SUBMIT
+        lines, the restarts excluded: they have their own limit, max_restarts).
         Used by workflow.Replay.group: at most 1 + max_extra."""
         return sum(1 for p, ph, pt, event in self.entries
-                   if p == prefix and ph == phase and pt == point and event.startswith("SUBMIT "))
+                   if p == prefix and ph == phase and pt == point
+                   and event.startswith("SUBMIT ") and " restart " not in event)
+
+    def restarts(self, prefix, phase, point, since=-1):
+        """How many restarts of a calculation were submitted after the entry
+        `since` (Log.last_start: the current start of the run). Used by
+        workflow.Replay.group: at most max_restarts per start."""
+        return sum(1 for i, (p, ph, pt, event) in enumerate(self.entries)
+                   if i > since and p == prefix and ph == phase and pt == point
+                   and event.startswith("SUBMIT ") and " restart " in event)
 
     def active_runs(self):
         """{prefix: yaml path} of the runs whose last run event is RUN START."""

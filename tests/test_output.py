@@ -15,7 +15,7 @@ PSEUDOPOTS = Path(__file__).parents[2] / "pseudopots"
 
 
 def test_results_file(make_config, cluster):
-    config = make_config(qe={"system": {"degauss": 0.01}}, bulk_modulus_GPa=147)
+    config = make_config(qe={"system": {"degauss": 0.01}})
     status, result, _ = run_to_end(config, cluster, Model(offset=basic))
     assert status == "done"
     path = results_path(config)
@@ -34,7 +34,7 @@ def test_results_file(make_config, cluster):
             "CELL_PARAMETERS angstrom", "ATOMIC_POSITIONS angstrom",
             "top/bottom asymmetry of the spacings: 0.000 %",
             "ecutrho = 200 Ry (dual = 4, your choice)", "note: Au.upf: ?; no suggested cutoffs",
-            "slab 1x1 8 8 1, oriented bulk 8 8 8", "P = 0.30 kbar  -> da/a = -P/(3B) = -0.007 %",
+            "slab 1x1 8 8 1, oriented bulk 8 8 8", "P = 0.30 kbar   (~0 if a is the equilibrium",
             "tolerance: 5 meV per surface atom", "qe settings: system: degauss = 0.01"):
         assert expected in text, expected
     assert "Supercell" not in text and "NOT equivalent" not in text
