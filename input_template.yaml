@@ -244,11 +244,13 @@ convergence:
 # thresholds                                                 OPTIONAL
 # =============================================================================
 # pw.x convergence thresholds; the values below are the defaults.
-#   scf:    conv_thr (Ry): end of the scf cycle, in every calculation
+#   scf:    conv_thr (Ry): end of the scf cycle, in every calculation. 1e-8 as
+#           XBulk: the energy error is quadratic in the density error, ~4 orders
+#           below 1 meV/atom; slabs with vacuum may not go much below ~1e-9.
 #   relax:  etot_conv_thr (Ry), forc_conv_thr (Ry/bohr): end of a relax
 thresholds:
   scf:
-    conv_thr: 1.0e-10
+    conv_thr: 1.0e-8
   relax:
     etot_conv_thr: 1.0e-4
     forc_conv_thr: 1.0e-3

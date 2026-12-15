@@ -26,8 +26,10 @@ its modules copied and adapted (do not import from XBulk, do not change XBulk fr
 
 ## Where we are
 - 2026-12-15: steps 0-5 and the restarts committed; tolerance on σ in meV/Å² (`sigma_meV_A2`,
-  default 3), layers converged on the direct σ AND the growing fits (299 tests), awaiting the
+  default 3), layers converged on the direct σ AND the growing fits (299 tests); conv_thr default 1e-8 as XBulk; awaiting the
   user's commit. Never run on a real cluster: next the test cluster (TESI/prove_XSurf/README.md).
+- 2026-12-15: the daemon restarts itself when the package's files change (`daemon.code_mtime`,
+  os.execv), ported from XBulk; awaiting the user's commit.
 - Jobs: 1 GPU, 8 CPUs, `pw.x -nk 1`, 2 hours (the user's practice): restarts do the rest.
 - The global log is ~/.xsurf/xsurf.log ($XSURF_HOME in the tests); job script variable $XSURF_NAME.
 

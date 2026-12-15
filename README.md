@@ -35,8 +35,11 @@ XSurf --help                     # in a new shell, without loading anything
 
 `install.sh` creates a virtual environment in `XSurf/.venv` (~400 MB: numpy, scipy, ASE,
 spglib), installs XSurf in it and links the command `XSurf` into `~/.local/bin`. After a
-`git pull` nothing needs to be reinstalled; stop and start the daemon (`XSurf daemon stop`,
-`XSurf daemon start`) so that it runs the new code.
+`git pull` nothing needs to be reinstalled, and the daemon restarts by itself with the new
+code: between two beats it sees that its files are newer than at its start, writes `code
+changed: daemon restarting` in the log and starts again (same pid). Only a daemon started
+before this feature (2026-12-15) must be stopped and started by hand once (`XSurf daemon
+stop`, `XSurf daemon start`).
 
 XSurf and XBulk are independent: two commands, two daemons, two logs (`~/.xsurf`, `~/.xbulk`).
 

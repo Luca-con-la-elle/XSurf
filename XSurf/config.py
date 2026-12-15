@@ -68,8 +68,12 @@ NAMELISTS = ("control", "system", "electrons", "ions")
 # Convergence thresholds of pw.x used when the "thresholds" section does not
 # give them (XBulk's values). qe_input puts each one in its namelist and only in
 # the calculations it concerns: scf -> every calculation; relax -> the relaxes.
+# conv_thr 1e-8 as XBulk (user, 2026-12-15; was 1e-10): the energy error is
+# quadratic in the density error, ~4 orders below 1 meV/atom. 1e-10 was below
+# the noise floor of the noncollinear slabs of the first cluster test (they
+# stagnated at 0.6-2e-9 Ry: prove_XSurf/debug_noncolin).
 THRESHOLDS = {
-    "scf": {"conv_thr": 1.0e-10},                                  # Ry, &ELECTRONS
+    "scf": {"conv_thr": 1.0e-8},                                  # Ry, &ELECTRONS
     "relax": {"etot_conv_thr": 1.0e-4, "forc_conv_thr": 1.0e-3},   # Ry, Ry/bohr, &CONTROL
 }
 

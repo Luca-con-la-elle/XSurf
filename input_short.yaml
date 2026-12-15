@@ -46,7 +46,7 @@ convergence:                       # R
 
 thresholds:                        # O  pw.x thresholds (defaults shown)
   scf:
-    conv_thr: 1.0e-10              #    Ry
+    conv_thr: 1.0e-8               #    Ry (as XBulk)
   relax:
     etot_conv_thr: 1.0e-4          #    Ry
     forc_conv_thr: 1.0e-3          #    Ry/bohr

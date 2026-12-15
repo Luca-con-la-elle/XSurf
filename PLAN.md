@@ -8,7 +8,7 @@ Details: [docs/slab_generation.md](docs/slab_generation.md) (the slab from the M
 [docs/surface_energy.md](docs/surface_energy.md) (σ, the fit, the relaxation analysis).
 
 Status (2026-12-15): steps 0-5 and the restarts committed; tolerance on σ in meV/Å², direct and
-fit (299 tests), awaiting the user's commit. Next: the test cluster (section 7).
+fit (299 tests), conv_thr 1e-8 as XBulk, awaiting the user's commit. Next: the test cluster (section 7).
 
 ---
 
@@ -20,6 +20,11 @@ fit (299 tests), awaiting the user's commit. Next: the test cluster (section 7).
   pw.x's files in the user's `outdir`, never removed; outputs `<prefix>_results.txt`, the
   global log and the run's own log `<run>/<prefix>.log` (the same lines, user 2026-12-15); SLURM states from squeue only; failures stop the run, `XSurf run` resubmits (at most
   1 + max_extra times per calculation).
+- **The daemon follows the code** (2026-12-15, as XBulk: `daemon.serve`, `daemon.code_mtime`): a
+  Python process keeps the code it imported, so a daemon alive since before a `git pull` would run
+  the old code (it happened to XBulk's v3 runs). Between two beats, if a `.py` of the package is
+  newer than at its start, it writes a note and replaces itself with `os.execv` (same pid,
+  `daemon.pid` kept; `daemon.is_self` lets the new process start in the foreground).
 - **A separate repository**, XBulk's modules **copied** and adapted (XBulk stays untouched while it is
   tested on the cluster); its own daemon and log in `~/.xsurf/`; command `XSurf`.
 - **The slab is built with ASE + spglib**, no pymatgen (user, 2026-12-14, after the tests of
@@ -112,6 +117,9 @@ convergence:
   max_extra: 10
 thresholds: / qe: / run_dir: / outdir: / cluster:              # as XBulk
 ```
+
+Thresholds as XBulk: conv_thr 1e-8 (user, 2026-12-15; was 1e-10, below the noise floor of the
+noncollinear slabs of the first cluster test), etot_conv_thr 1e-4, forc_conv_thr 1e-3.
 
 No bulk modulus (removed by the user, 2026-12-15): σ does not need it; the pressure of the oriented
 bulk (≈ 0 if the lattice parameter is the equilibrium one of these settings) is in the results.
