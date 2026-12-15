@@ -31,14 +31,16 @@ CALCULATIONS = ("scf", "relax")
 #   pressure tells whether the lattice parameter is the equilibrium one of these
 #   settings, a note in the results); a slab with vacuum has no pressure.
 # - system: smearing for metals (degauss in Ry); no van der Waals correction.
-# - electrons: Davidson, at most 200 scf iterations, local-TF mixing (good for
-#   slabs: it damps the charge sloshing across the vacuum), beta 0.33.
+# - electrons: Davidson, at most 500 scf iterations (a cap, not a cost: an scf
+#   stops when it converges; 500 as XBulk, user 2026-12-16, after
+#   prove_XBulk/mixing_tests_Ni, where the Ni atom needed 205-266), local-TF
+#   mixing (good for slabs: it damps the charge sloshing across the vacuum), beta 0.33.
 # - ions: BFGS for the atoms; written only in the relaxes.
 DEFAULTS = {
     "control": {"restart_mode": "from_scratch", "disk_io": "low", "tprnfor": True,
                 "nstep": 200},
     "system": {"occupations": "smearing", "smearing": "gauss", "degauss": 0.02},
-    "electrons": {"diagonalization": "david", "electron_maxstep": 200,
+    "electrons": {"diagonalization": "david", "electron_maxstep": 500,
                   "mixing_mode": "local-TF", "mixing_beta": 0.33},
     "ions": {"ion_dynamics": "bfgs"},
 }

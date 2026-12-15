@@ -298,7 +298,7 @@ qe:
     # dftd3_threebody: true
   electrons:
     diagonalization: david
-    electron_maxstep: 200        # largest number of scf iterations
+    electron_maxstep: 500        # largest number of scf iterations: a cap, an scf stops when converged
     mixing_mode: local-TF        # local-TF: good for slabs (charge sloshing in the vacuum)
     mixing_beta: 0.33
   ions:

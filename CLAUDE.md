@@ -33,6 +33,7 @@ its modules copied and adapted (do not import from XBulk, do not change XBulk fr
 - 2026-12-15 (later): magnetization rule "in doubt, start magnetic" (PLAN.md section 4, as
   XBulk); absolute magnetization of the oriented bulk and final slab(s) and notes in the results
   file (`output.magnetization_lines`); 305 tests, awaiting the user's commit.
+- 2026-12-16: electron_maxstep 500 by default (qe_input.DEFAULTS, template), as XBulk.
 - Jobs: 1 GPU, 8 CPUs, `pw.x -nk 1`, 2 hours (the user's practice): restarts do the rest.
 - The global log is ~/.xsurf/xsurf.log ($XSURF_HOME in the tests); job script variable $XSURF_NAME.
 

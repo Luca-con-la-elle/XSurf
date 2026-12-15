@@ -119,6 +119,9 @@ convergence:
 thresholds: / qe: / run_dir: / outdir: / cluster:              # as XBulk
 ```
 
+electron_maxstep 500 for every calculation, as XBulk (user, 2026-12-16: a cap, not a cost;
+prove_XBulk/mixing_tests_Ni).
+
 Thresholds as XBulk: conv_thr 1e-8 (user, 2026-12-15; was 1e-10, below the noise floor of the
 noncollinear slabs of the first cluster test), etot_conv_thr 1e-4, forc_conv_thr 1e-3.
 
