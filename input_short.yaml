@@ -71,7 +71,7 @@ qe:                                # O  any pw.x setting, by namelist, as it is 
   ions:
     ion_dynamics: bfgs
 
-max_restarts: 20                   # O  restarts of a relax stopped by max_seconds (restart_mode = 'restart')
+max_restarts: 20                   # O  restarts of a calculation stopped by max_seconds (restart_mode = 'restart')
 
 run_dir:                           # O  parent of the run folder; default: folder of this file
 outdir:                            # R  pw.x's files, e.g. $SCRATCH/xsurf; never removed by XSurf

@@ -74,7 +74,8 @@ awaiting the user's commit. Next: the test cluster (section 7).
   the oriented bulk keeps the cubic symmetries that mix w with u, v, so when its grid breaks them it
   is computed with `nosym` (docs/surface_energy.md, section 2).
 - **Restarts** (user, 2026-12-15, from the user's `scripts/true_restart.sh`): short jobs (2 h,
-  1 GPU, `-nk 1`) wait little in the queue; a relax stopped by max_seconds is submitted again,
+  1 GPU, `-nk 1`) wait little in the queue; a relax (or the scf of the oriented bulk, user
+  2026-12-15) stopped by max_seconds is submitted again,
   same input with `restart_mode = 'restart'`, same outdir; stopped parts kept as
   `<name>.part<k>.pwo`; at most `max_restarts` (20) per "XSurf run" (`log.Log.restarts`), then
   FAILED, and a new "XSurf run" goes on from where the relax is. Restarts do not count in the
@@ -162,10 +163,11 @@ bulk (≈ 0 if the lattice parameter is the equilibrium one of these settings) i
 4. daemon + cli (copied, + show).
 5. output + README.md (user guide).
 Then the cluster (leonardo): procedure and inputs in `TESI/prove_XSurf/` (README.md there):
-test 1 `Au_111_smoke.yaml` (50 Ry, k 12, tolerance 15: the machinery, then 2x2 with the same
-prefix: only `4_super` is computed), test 2 `Au_111.yaml` (80 Ry, k 20 from XBulk's
-`prove_XBulk/Au_fcc_smoke`, tolerance 5: the physics; slab grid 19x19x1, oriented bulk 19x19x20
-with nosym). Then the error-handling phase, as XBulk.
+test 0 `Au_111_smoke.yaml` (optional, NC Au, cheap: the machinery, then 2x2 with the same prefix);
+test 1 `Au_111_us.yaml` (ultrasoft Au with the settings of the old slabs of
+`Au_Interface/SLAB_Au_111.ipynb`: σ(N), Δd compared with `slab_layers_vacuum_conv/`); test 2
+`Au_211_us.yaml` (the stepped Au(211), same bulk: a demanding surface).
+Then the error-handling phase, as XBulk.
 
 ## 8. Open points for the discussion of step 0
 

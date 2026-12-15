@@ -107,7 +107,8 @@ As in XBulk: the whole job script after `cluster: |`; the pw.x line reads `$XSUR
 writes `$XSURF_NAME.pwo`; no `--job-name`, `--chdir`, `--array`, `--output`, `--error`.
 `#SBATCH --time` sets pw.x's `max_seconds` (90 %). Keep the jobs short (e.g. 2 hours, 1 GPU,
 `pw.x -nk 1`): they wait little in the queue. A relax that does not finish in time is stopped
-by pw.x at `max_seconds` and **restarted automatically** with `restart_mode = 'restart'` from
+by pw.x at `max_seconds` and **restarted automatically** (relaxes and the scf of the oriented
+bulk) with `restart_mode = 'restart'` from
 the files in its outdir, up to `max_restarts` times (default 20); each stopped part is kept as
 `<name>.part<k>.pwo`, and the log says `SUBMIT <job>_<task> restart <k>`.
 

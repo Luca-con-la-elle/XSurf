@@ -249,3 +249,15 @@ def test_new_start_after_a_failure_is_from_scratch(make_config, cluster):
     advance(config, Log(), dict(cluster.queue), run=cluster)
     assert list(folder.glob("*.part*.pwo")) == []
     assert "restart_mode     = 'from_scratch'" in (folder / f"{folder.name}.pwi").read_text()
+
+
+def test_restart_of_the_oriented_bulk(make_config, cluster):
+    """The scf of the oriented bulk stopped by max_seconds is restarted too
+    (restart_mode = 'restart', its part kept)."""
+    config = make_config()
+    status, result, _ = run_to_end(config, cluster, Model(offset=basic),
+                                   kind=times_out(["_bulk_"], 1))
+    assert status == "done" and result.eps_bulk == pytest.approx(-3.2)
+    folder = next(p for p in (config.run_folder / "0_bulk").iterdir() if p.is_dir())
+    assert len(list(folder.glob("*.part*.pwo"))) == 1
+    assert "restart_mode     = 'restart'" in (folder / f"{folder.name}.pwi").read_text()

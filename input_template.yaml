@@ -307,12 +307,12 @@ run_dir:
 # max_restarts                                               OPTIONAL
 # =============================================================================
 # Default 20. Short jobs wait little in the queue (e.g. 2 hours), but a relax of
-# a thick slab may need more: pw.x stops at max_seconds (90 % of the job's
-# --time), writing what it needs to go on in its outdir. XSurf then submits the
-# SAME relax again with restart_mode = 'restart' (the user's true_restart.sh),
+# a thick slab (or a big scf of the oriented bulk) may need more: pw.x stops at
+# max_seconds (90 % of the job's --time), writing what it needs to go on in its
+# outdir. XSurf then submits the SAME calculation again with restart_mode = 'restart' (the user's true_restart.sh),
 # up to max_restarts times per "XSurf run"; the output of each stopped part is
 # kept as <name>.part<k>.pwo. After max_restarts the run stops (FAILED); a new
-# "XSurf run" goes on restarting from where the relax is.
+# "XSurf run" goes on restarting from where the calculation is.
 max_restarts: 20
 
 

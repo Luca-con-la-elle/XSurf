@@ -19,7 +19,7 @@ One line per event:
   "STOP"; the latest one says whether the run is active (active_runs: the
   daemon's list of runs, daemon.beat);
 - calculation events: "SUBMIT <job>_<task>" ("SUBMIT <job>_<task> restart <k>" for
-  the k-th restart of a relax stopped by max_seconds), "RUNNING", "OK", "FAILED <why>";
+  the k-th restart of a calculation stopped by max_seconds), "RUNNING", "OK", "FAILED <why>";
   the phase is the folder of the calculation (workflow.py), the point its name;
 - "ERROR <why>": a run that cannot be advanced (e.g. its YAML cannot be read),
   written once by the daemon; the run stays active and is tried at every beat;

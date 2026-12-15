@@ -81,7 +81,7 @@ DEFAULT_SIGMA_TOL = 5.0        # meV per surface atom (user, 2026-12-14; docs/su
 DEFAULT_MAX_EXTRA = 10         # points that may be added to a sweep, as XBulk
 DEFAULT_RATTLE = 0.05          # Angstrom, largest random displacement in the supercell
 DEFAULT_RATTLE_LAYERS = 2      # outer layers per face that are rattled (at most N // 2)
-DEFAULT_MAX_RESTARTS = 20      # restarts of a relax stopped by max_seconds (the user's true_restart.sh)
+DEFAULT_MAX_RESTARTS = 20      # restarts of a calculation stopped by max_seconds (the user's true_restart.sh)
 
 
 class ConfigError(ValueError):
@@ -164,7 +164,7 @@ class Config:
     thresholds: dict               # {"scf": {...}, "relax": {...}}, see THRESHOLDS
     qe: dict                       # {namelist: {key: value}}: free pw.x settings
     cluster: str                   # the job script, as written by the user
-    max_restarts: int              # restarts of a relax stopped by max_seconds (workflow.Replay.group)
+    max_restarts: int              # restarts of a calculation stopped by max_seconds (workflow.Replay.group)
     run_dir: Path                  # parent of the run folder
     outdir: Path                   # parent of pw.x's outdirs (e.g. on $SCRATCH)
     source: Path | None = None     # the YAML file that was read

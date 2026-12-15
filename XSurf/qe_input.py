@@ -86,7 +86,7 @@ def _settings(config, calculation, prefix, outdir, nosym, restart=False):
     the "qe" section, the "thresholds" section, then XSurf's own keys
     (calculation, prefix, outdir, pseudo_dir, ecutwfc, ecutrho, spin, tstress
     for the bulk, nosym when kpoint_grids asks for it, restart_mode = 'restart'
-    for the restart of a relax stopped by max_seconds)."""
+    for the restart of a calculation stopped by max_seconds)."""
     settings = {name: dict(DEFAULTS.get(name, {})) for name in NAMELISTS}
     if config.max_seconds is not None:
         settings["control"]["max_seconds"] = config.max_seconds

@@ -127,6 +127,9 @@ def fake_output(model, inp, kind="ok"):
              f"     celldm(1)=  {1 / Bohr:.10f}  celldm(2)=   0.000000  celldm(3)=   0.000000",
              *(f"               a({i}) = ( {r[0]:.10f} {r[1]:.10f} {r[2]:.10f} )"
                for i, r in enumerate(cell, start=1))]
+    if inp["calculation"] == "scf" and kind == "timeout":
+        lines += ["     Maximum CPU time exceeded", "   JOB DONE."]
+        return "\n".join(lines) + "\n"
     if inp["calculation"] == "scf":
         energy = n * model.eps
         lines += [f"!    total energy              = {energy / Ry:20.10f} Ry",

@@ -39,16 +39,19 @@ and rattled. Deterministic: the walk always meets the calculations in the same
 order, so the replay writes the same inputs.
 
 Restarts (the user's true_restart.sh, 2026-12-15: short jobs wait little in the
-queue): a relax that pw.x stopped at max_seconds ("Maximum CPU time exceeded",
-no "bfgs converged") is submitted again with the same input and
+queue): a calculation that pw.x stopped at max_seconds ("Maximum CPU time
+exceeded"; for a relax also no "bfgs converged") is submitted again with the same input and
 restart_mode = 'restart', so that pw.x goes on from the files it left in its
 outdir (one per calculation, never removed). The output of each stopped part
 is kept as <name>.part<k>.pwo (the relaxation energy takes the first energy of
 part 1). The log says "SUBMIT <job>_<task> restart <k>": at most
 config.Config.max_restarts restarts per start of the run (log.Log.restarts);
 then the run stops, and a new "XSurf run" (e.g. with more time in the job
-script) goes on restarting the same relax from where it is. Restarts do not
-count in the 1 + max_extra submissions from scratch.
+script) goes on restarting the same calculation from where it is. Restarts do not
+count in the 1 + max_extra submissions from scratch. Both kinds are restarted:
+the relaxes and the scf of the oriented bulk (user, 2026-12-15: e.g. the
+9x22x74 grid without symmetry of Au(211)); pw.x restarts an scf from its charge
+density and wavefunctions in outdir.
 
 Each calculation lives in <run folder>/<phase>/<name>/ (<name>.pwi, <name>.pwo),
 its pw.x outdir in <outdir>/<prefix>/<phase>/<name>/ (never removed);
@@ -195,7 +198,7 @@ class Replay:
         As XBulk's Replay.group (same states, same log events, at most
         1 + max_extra submissions), with each calculation in its own phase
         folder: the missing ones are submitted as one job array per phase.
-        A relax stopped by max_seconds is restarted (module docstring)."""
+        A calculation stopped by max_seconds is restarted (module docstring)."""
         prefix = self.config.prefix
         outputs, missing, waiting = {}, [], False
         restarts = set()                   # keys of the calculations to restart
@@ -217,8 +220,7 @@ class Replay:
                 if last != "OK":
                     self.log.write(self.config, calc.phase, calc.name, "OK")
                 outputs[key] = output
-            elif output is not None and calc.kind == "relax" and output.time_limit \
-                    and not output.relax_converged:
+            elif output is not None and output.time_limit and not output.relax_converged:
                 done = self.log.restarts(prefix, calc.phase, calc.name, self.log.last_start(prefix))
                 if done >= self.config.max_restarts:
                     why = f"stopped by max_seconds after {done} restarts (max_restarts)"
@@ -256,7 +258,7 @@ class Replay:
     def _submit(self, missing, restarts=()):
         """Write the inputs of the missing calculations and submit them, one
         job array per phase; SUBMIT <job>_<task> in the log for each.
-        restarts: keys (phase, name) of relaxes stopped by max_seconds: their
+        restarts: keys (phase, name) of calculations stopped by max_seconds: their
         output becomes <name>.part<k>.pwo and their input gets
         restart_mode = 'restart' (log: "SUBMIT <job>_<task> restart <k>"). The
         others start from scratch: an old output and old parts are removed (a
