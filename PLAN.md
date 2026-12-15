@@ -8,7 +8,8 @@ Details: [docs/slab_generation.md](docs/slab_generation.md) (the slab from the M
 [docs/surface_energy.md](docs/surface_energy.md) (σ, the fit, the relaxation analysis).
 
 Status (2026-12-15): steps 0-5 and the restarts committed; tolerance on σ in meV/Å², direct and
-fit (299 tests), conv_thr 1e-8 as XBulk, awaiting the user's commit. Next: the test cluster (section 7).
+fit, conv_thr 1e-8 as XBulk, committed; magnetization rule and note (305 tests), awaiting
+the user's commit. Next: the test cluster (section 7).
 
 ---
 
@@ -133,7 +134,21 @@ bulk (≈ 0 if the lattice parameter is the equilibrium one of these settings) i
 - the final 1x1 slab (and the NxM one): `CELL_PARAMETERS angstrom` + `ATOMIC_POSITIONS`, ready for pw.x;
 - the relaxation analysis (docs/surface_energy.md, section 8): per plane Δz, d_ij, Δd_ij %, rumpling,
   lateral displacement, top/bottom asymmetry; Δd12 and Δd23 against N;
-- notes: UPF / dual (as XBulk), energy and pressure of the oriented bulk.
+- notes: UPF / dual (as XBulk), energy and pressure of the oriented bulk;
+- the magnetization (absolute) of the oriented bulk and of the final slab(s), with the notes of
+  the rule below (`output.magnetization_lines`).
+
+**Magnetization: the rule** (user, 2026-12-15, the same in XBulk's PLAN.md, section 2): in doubt,
+start magnetic. Every `starting_magnetization` 0 is a constraint, not a start: a magnetic state
+can never appear (noncollinear: no m(r) at all). A magnetic start can lose its moment
+(`prove_XSurf/debug_noncolin`: Au slab 0.1 → 0, the same energy within 0.03 meV/atom; the cost:
+~10x in noncollinear, and with vacuum + GGA + a vanished m(r) an scf noise floor of ~2e-9 Ry,
+below conv_thr 1e-8). No automatic switch (a surface or an interface may be magnetic where the
+bulk is not). The results file: a NOTE when the moment vanished everywhere (absolute <
+`output.VANISHED_MOMENT` = 0.05 Bohr mag per cell: a non-magnetic start gives the same result,
+faster), a NOTE when the surface is magnetic and the bulk is not, "non-magnetic by
+construction" when every value is 0. Magnetic starts always where bonds may break or radicals
+form (interfaces, dissociations).
 
 ## 5. Modules
 

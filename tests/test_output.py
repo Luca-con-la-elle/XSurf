@@ -83,3 +83,36 @@ def test_upf_note_from_text(tmp_path):
 @pytest.mark.skipif(not (PSEUDOPOTS / "Au.upf").is_file(), reason="the user's pseudopotentials")
 def test_upf_note_on_a_real_file():
     assert upf_note(PSEUDOPOTS / "Au.upf").startswith("Au.upf: NC (usual dual 4)")
+
+
+def test_magnetization_note(make_config, cluster):
+    """The rule of PLAN.md (user, 2026-12-15) in the results file: spin none
+    says nothing; a magnetic start that vanished everywhere gets the NOTE
+    (Au); a magnetic surface on a non-magnetic bulk gets the other NOTE; every
+    starting_magnetization 0 is non-magnetic by construction. The moments come
+    from the oriented bulk and the final slab (fake pw.x: Model.bulk_moment,
+    Model.slab_moment)."""
+    from XSurf.output import magnetization_lines
+    config = make_config()                                   # spin none
+    status, _, _ = run_to_end(config, cluster, Model())
+    # (not "magnetization" alone: the tmp folder of this test is in the file)
+    assert status == "done" and "magnetization (" not in results_path(config).read_text()
+    assert "magnetization:" not in results_path(config).read_text()
+
+    # another prefix: the names do not contain the spin (each slab computed once)
+    config = make_config(prefix="Au_mag", spin="collinear", starting_magnetization={"Au": 0.1})
+    status, result, _ = run_to_end(config, cluster, Model())
+    assert status == "done"
+    assert (result.bulk_magnetization, result.final.magnetization) == (0.0, 0.0)
+    text = results_path(config).read_text()
+    assert "magnetization (absolute, Bohr mag per cell): oriented bulk 0.00;  slab " in text
+    assert "NOTE: the magnetization vanished everywhere (absolute < 0.05)" in text
+    assert "spin: none (about 2x faster)" in text
+
+    surface = magnetization_lines("noncollinear", {"Au": 0.1},
+                                  [("oriented bulk", 0.0), ("slab", 0.3)])
+    assert "vanished" not in " ".join(surface)
+    assert surface[-1].startswith("NOTE: the surface is magnetic while the bulk is not")
+    assert magnetization_lines("noncollinear", {}, [("oriented bulk", None)]) == [
+        "magnetization: not computed (every starting_magnetization 0: non-magnetic by "
+        "construction, a magnetic state cannot appear)"]

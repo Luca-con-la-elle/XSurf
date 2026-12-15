@@ -22,6 +22,8 @@ physics (Model):
   "Maximum CPU time exceeded", as pw.x at max_seconds; a restart
   (restart_mode = 'restart') starts from the middle of the relax: its first
   energy is only a tenth of relax_energy above the final one.
+- an input with a starting_magnetization: an absolute magnetization,
+  Model.bulk_moment (scf) or Model.slab_moment (relax), both 0 by default (Au).
 """
 
 import re
@@ -82,8 +84,9 @@ class Model:
     (supercell: s1 * s2, 1 for the 1x1 cell)."""
 
     def __init__(self, eps=-3.2, e_surface=0.35, relax_energy=0.02, contraction=0.98,
-                 pressure=0.3, area=AREA_111, offset=None):
+                 pressure=0.3, area=AREA_111, offset=None, bulk_moment=0.0, slab_moment=0.0):
         self.eps, self.e_surface, self.relax_energy = eps, e_surface, relax_energy
+        self.bulk_moment, self.slab_moment = bulk_moment, slab_moment
         self.contraction, self.pressure, self.area = contraction, pressure, area
         self.offset = offset or (lambda layers, vacuum, supercell: 0.0)
 
@@ -100,6 +103,7 @@ def read_input(path):
         atoms.append((label, [float(x) for x in xyz]))
     return {"calculation": re.search(r"calculation\s*=\s*'([\w-]+)'", text)[1],
             "restart": "restart_mode     = 'restart'" in text,
+            "magnetic": "starting_magnetization" in text,
             "kpoints": tuple(int(n) for n in text.split("K_POINTS automatic\n")[1].split()[:3]),
             "cell": np.array([[float(x) for x in row.split()] for row in cell]),
             "atoms": atoms}
@@ -134,6 +138,8 @@ def fake_output(model, inp, kind="ok"):
         return "\n".join(lines) + "\n"
     if inp["calculation"] == "scf":
         energy = n * model.eps
+        if inp["magnetic"]:
+            lines.append(f"     absolute magnetization    =     {model.bulk_moment:.2f} Bohr mag/cell")
         lines += [f"!    total energy              = {energy / Ry:20.10f} Ry",
                   f"          total   stress  (Ry/bohr**3)    (kbar)     P= {model.pressure:12.4f}"]
     else:
@@ -159,6 +165,8 @@ def fake_output(model, inp, kind="ok"):
                 target = z2 + (z2 - z3) * model.contraction
                 new[outer] += target - z[outer].mean()
         frac[:, 2] = new / cell[2, 2]
+        if inp["magnetic"]:
+            lines.append(f"     absolute magnetization    =     {model.slab_moment:.2f} Bohr mag/cell")
         lines += [f"!    total energy              = {first / Ry:20.10f} Ry",
                   f"!    total energy              = {energy / Ry:20.10f} Ry",
                   "     bfgs converged in   2 scf cycles and   1 bfgs steps",

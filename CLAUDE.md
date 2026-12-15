@@ -30,6 +30,9 @@ its modules copied and adapted (do not import from XBulk, do not change XBulk fr
   user's commit. Never run on a real cluster: next the test cluster (TESI/prove_XSurf/README.md).
 - 2026-12-15: the daemon restarts itself when the package's files change (`daemon.code_mtime`,
   os.execv), ported from XBulk; awaiting the user's commit.
+- 2026-12-15 (later): magnetization rule "in doubt, start magnetic" (PLAN.md section 4, as
+  XBulk); absolute magnetization of the oriented bulk and final slab(s) and notes in the results
+  file (`output.magnetization_lines`); 305 tests, awaiting the user's commit.
 - Jobs: 1 GPU, 8 CPUs, `pw.x -nk 1`, 2 hours (the user's practice): restarts do the rest.
 - The global log is ~/.xsurf/xsurf.log ($XSURF_HOME in the tests); job script variable $XSURF_NAME.
 

@@ -20,7 +20,7 @@ pseudo_dir:                        # R  folder of the UPF files
 pseudos:                           # R  {Element: file, ...}
 dual:                              # R  ecutrho / ecutwfc: 4 NC, 8-12 US/PAW
 spin:                              # R  none | collinear | noncollinear (with spin-orbit)
-starting_magnetization:            # O  {Element: -1..1}
+starting_magnetization:            # O  {Element: -1..1}; in doubt magnetic (template)
 
 ecutwfc:                           # R  Ry, converged on the bulk
 kpoints:                           # R  [n1, n2, n3] of the bulk primitive cell, converged

@@ -134,7 +134,17 @@ structure:
 #   pseudos:      {Element: file name, ...}, one per element (the file must exist)
 #   dual:         ecutrho / ecutwfc: 4 for norm-conserving, 8-12 for ultrasoft / PAW
 #   spin:         none | collinear (nspin = 2) | noncollinear (with spin-orbit)
-#   starting_magnetization: OPTIONAL, {Element: -1..1}
+#   starting_magnetization: OPTIONAL, {Element: -1..1}. The rule (PLAN.md, as
+#                 XBulk, 2026-12-15): IN DOUBT, START MAGNETIC. Every value 0 is
+#                 not a starting point but a constraint: a magnetic state can
+#                 never appear (in noncollinear pw.x then has no magnetization
+#                 density at all). A magnetic start can lose its moment: the results
+#                 file gives the absolute magnetization of the oriented bulk and of
+#                 the final slab, with a NOTE if it vanished everywhere (then 0 gives
+#                 the same result: ~10x faster in noncollinear, ~2x with spin none)
+#                 or if the surface is magnetic while the bulk is not. 0 / empty
+#                 only for systems known to be non-magnetic; magnetic where bonds may
+#                 break or radicals form (interfaces, dissociations).
 pseudo_dir:
 pseudos:                                 # e.g.  {Au: Au.upf}
 dual:

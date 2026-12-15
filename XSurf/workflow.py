@@ -119,6 +119,8 @@ class Point:
     sigma: float                   # eV/A^2, relaxed
     relaxation: float | None       # eV/A^2 per face gained by the relax, (E_first - E) / (2 A);
                                    # only for a relax from the ideal slab, otherwise None
+    magnetization: float | None = None   # absolute magnetization of the relaxed slab (Bohr
+                                   # mag. per cell), None if not computed (output.magnetization_lines)
 
 
 @dataclass(frozen=True)
@@ -148,6 +150,8 @@ class Result:
     super_layers: int | None
     super_vacuum: float | None
     super_passes: int              # passes of step 5 (0: not needed)
+    bulk_magnetization: float | None = None   # absolute magnetization of the oriented bulk
+                                   # (Bohr mag. per cell), None if not computed
 
 
 def recentre(atoms, vacuum):
@@ -301,6 +305,7 @@ class Replay:
         output, = self.group([Calc("0_bulk", name, "scf", self.bulk_atoms, self.bulk_grid,
                                    nosym=self.bulk_nosym)])
         self.eps = output.energy / output.n_atoms
+        self.bulk_magnetization = output.abs_magnetization     # for the Result
         return output.pressure
 
     def start(self, layers, vacuum, supercell):
@@ -353,7 +358,8 @@ class Replay:
                 output.energy, calc.atoms, relaxed,
                 per_surface_atom(output.energy, output.n_atoms, self.eps, layer_atoms) * 1000,
                 surface_energy(output.energy, output.n_atoms, self.eps, area),
-                (first - output.energy) / (2 * area) if calc.ideal else None))
+                (first - output.energy) / (2 * area) if calc.ideal else None,
+                output.abs_magnetization))
             if calc.supercell == (1, 1):
                 self.relaxed.setdefault((calc.layers, calc.vacuum), relaxed)
         return out
@@ -469,7 +475,7 @@ class Replay:
             layers_max=n_max, vacuum_max=v_max, final=final, check=check, fit=slab_fit,
             passes=passes, super_final=super_final, super_delta=delta,
             reconstruction=reconstruction, super_layers=super_n, super_vacuum=super_v,
-            super_passes=super_passes)
+            super_passes=super_passes, bulk_magnetization=self.bulk_magnetization)
 
 
 def advance(config, log, states, run=subprocess.run):

@@ -84,3 +84,17 @@ def test_time_limit_and_killed():
 def test_unknown_calculation():
     with pytest.raises(ValueError, match="calculation"):
         parse_text("", "vc-relax")
+
+
+def test_absolute_magnetization():
+    """PwOutput.abs_magnetization: the last "absolute magnetization" (0 only
+    without any moment); None if pw.x computed none. Lines of the noncollinear
+    Au slab of prove_XSurf/debug_noncolin (A_reference)."""
+    lines = ["     total magnetization       =     0.00     0.00     0.45 Bohr mag/cell",
+             "     absolute magnetization    =     0.54 Bohr mag/cell",
+             "     total magnetization       =    -0.00     0.00    -0.00 Bohr mag/cell",
+             "     absolute magnetization    =     0.00 Bohr mag/cell"]
+    end = ["!    total energy              =     -10.0 Ry", "   JOB DONE."]
+    assert parse_text("\n".join(lines + end)).abs_magnetization == 0.0
+    assert parse_text("\n".join(lines[:2] + end)).abs_magnetization == 0.54
+    assert parse_text("\n".join(end)).abs_magnetization is None

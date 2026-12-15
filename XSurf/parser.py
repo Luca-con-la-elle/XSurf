@@ -54,6 +54,10 @@ ATOMS = re.compile(r"number of atoms/cell\s*=\s*(\d+)")
 KPOINTS = re.compile(r"number of k points\s*=\s*(\d+)")
 CUTOFF = re.compile(rf"kinetic-energy cutoff\s*=\s*({NUMBER})\s*Ry")
 SYMMETRIES = re.compile(r"(\d+)\s+Sym\. Ops\.")
+# "absolute magnetization = 0.54 Bohr mag/cell" (as XBulk): the integral of |m(r)|,
+# at every scf iteration (nspin = 2 and noncollinear with magnetization); 0 only
+# if there is no moment anywhere (the total is 0 also for an antiferromagnet)
+ABS_MAGNETIZATION = re.compile(rf"absolute magnetization\s*=\s*({NUMBER})\s*Bohr mag/cell")
 # celldm(1) is alat in bohr with 6 decimals ("lattice parameter (alat)" has only 4)
 ALAT = re.compile(rf"celldm\(1\)\s*=\s*({NUMBER})")
 # "a(1) = (  -0.500000   0.000000   0.500000 )", in units of alat
@@ -98,6 +102,11 @@ class PwOutput:
     cell: np.ndarray | None        # the cell, rows (Angstrom); fixed in XSurf's calculations
     positions: tuple | None        # final ((label, (x, y, z)), ...) in crystal coordinates;
                                    # only for relax
+    abs_magnetization: float | None = None  # last absolute magnetization, Bohr magnetons
+                                   # per cell; None if pw.x computed no magnetization
+                                   # (nspin = 1, or noncollinear with every
+                                   # starting_magnetization 0). For workflow.Point,
+                                   # workflow.Result and output.magnetization_lines
 
     @property
     def energy(self):
@@ -229,6 +238,7 @@ def parse_text(text, calculation="scf"):
         ecutwfc=_last(CUTOFF, text),
         cell=cell,
         positions=positions,
+        abs_magnetization=_last(ABS_MAGNETIZATION, text),
     )
 
 

@@ -2,7 +2,9 @@
 
 Written once, when the walk of workflow.py reaches its end (workflow.advance,
 before "DONE" in the log), as in XBulk. Plain text, for a person to read:
-  1. the run: surface, bulk, pseudopotentials, spin;
+  1. the run: surface, bulk, pseudopotentials, spin, and the magnetization of
+     the oriented bulk and of the final slab(s), with a note on the rule of
+     PLAN.md (magnetization_lines, as XBulk's);
   2. the slab: surface cell, stacking, termination, layers, symmetry of the faces;
   3. the result: N*, V*, the surface energy (meV/A^2, J/m^2, meV per surface
      atom) and the fit through the converged slabs, compared with it
@@ -108,6 +110,46 @@ def _relaxation(add, result):
         "   (~0 for a symmetric slab relaxed well)")
 
 
+# Bohr magnetons per cell: an absolute magnetization below this, after a start
+# with some starting_magnetization, means that the moment vanished (as XBulk's
+# output.VANISHED_MOMENT; user, 2026-12-15). Used by magnetization_lines.
+VANISHED_MOMENT = 0.05
+
+
+def magnetization_lines(spin, starting_magnetization, moments):
+    """The lines on the magnetization for the results file, with the rule of
+    PLAN.md (user, 2026-12-15; XBulk's output.magnetization_lines for many
+    systems): in doubt, start magnetic. Every starting_magnetization 0 is a
+    constraint (a magnetic state cannot appear), not a starting point. A
+    magnetic start can lose its moment: if it vanished in every system, the
+    same result comes faster without it; if it vanished in the bulk but not
+    in the slab, the surface is magnetic and the magnetic start is needed.
+    moments: [(what, absolute magnetization in Bohr mag. per cell or None)],
+    the oriented bulk first, then the slabs. [] for spin none. Used by text."""
+    if spin == "none":
+        return []
+    if not any(value for value in starting_magnetization.values()):
+        return ["magnetization: not computed (every starting_magnetization 0: non-magnetic "
+                "by construction, a magnetic state cannot appear)"]
+    lines = ["magnetization (absolute, Bohr mag per cell): " + ";  ".join(
+        f"{what} {'?' if m is None else f'{m:.2f}'}" for what, m in moments)]
+    found = [m for _, m in moments if m is not None]
+    if found and all(m < VANISHED_MOMENT for m in found):
+        faster = ("starting_magnetization 0 (no magnetization density, time reversal: "
+                  "~10x faster, and no scf noise of m(r) in the vacuum)"
+                  if spin == "noncollinear" else "spin: none (about 2x faster)")
+        lines.append(f"NOTE: the magnetization vanished everywhere (absolute < "
+                     f"{VANISHED_MOMENT:g}): bulk and surface are non-magnetic with these "
+                     "settings. Starting magnetic was right (in doubt, start magnetic); for "
+                     f"this system {faster} gives the same result.")
+    bulk = moments[0][1]
+    slabs = [m for _, m in moments[1:] if m is not None]
+    if bulk is not None and bulk < VANISHED_MOMENT and any(m >= VANISHED_MOMENT for m in slabs):
+        lines.append("NOTE: the surface is magnetic while the bulk is not: keep the magnetic "
+                     "start for this surface.")
+    return lines
+
+
 def text(config, result):
     """The text of the results file (see the module docstring). Used by write."""
     surface = config.surface
@@ -129,6 +171,13 @@ def text(config, result):
     add(f"surface {tuple(surface.miller)} of the bulk {bulk};  spin: {config.spin}")
     add("pseudopotentials: " + ", ".join(f"{e} {config.pseudos[e]}" for e in config.elements)
         + f"  (folder {config.pseudo_dir})")
+    moments = [("oriented bulk", result.bulk_magnetization),
+               (f"slab {final.layers} layers {final.vacuum:g} A", final.magnetization)]
+    if result.super_final is not None:
+        s1, s2 = surface.supercell
+        moments.append((f"slab {s1}x{s2}", result.super_final.magnetization))
+    for line in magnetization_lines(config.spin, config.starting_magnetization, moments):
+        add(line)
 
     # 2. the slab
     ideal = ideal_slab(config, oriented, final)

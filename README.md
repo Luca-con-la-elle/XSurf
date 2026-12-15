@@ -53,7 +53,7 @@ cp input_short.yaml Au_111.yaml        # the same entries, one-line comments
 | entry | what |
 |---|---|
 | `structure` | the **bulk**, exactly as in XBulk: paste XBulk's lattice parameters (they must be the equilibrium ones of these settings) |
-| `pseudo_dir`, `pseudos`, `dual`, `spin` | as in XBulk |
+| `pseudo_dir`, `pseudos`, `dual`, `spin`, `starting_magnetization` | as in XBulk; magnetization: **in doubt, start magnetic** (every value 0 means that a magnetic state can never appear; the results file tells you when the moment vanished) |
 | `ecutwfc`, `kpoints` | the values converged on the bulk (the grid of the primitive cell) |
 | `surface` | `miller` on the conventional cell (`[1,1,1]`, hexagonal also `[0,0,0,1]`); `termination`; `supercell` (`[2,2]` to look for reconstructions); `rattle`, `rattle_layers` |
 | `convergence` | the layer and vacuum sweeps (start, step, nstep), `sigma_meV_A2` (default 3), `max_extra` |
@@ -144,6 +144,9 @@ where it is (give more `--time`, or a larger `max_restarts`).
 ## 5. What you get
 
 - **the results**: `<run_dir>/<prefix>/<prefix>_results.txt`:
+  - the magnetization of the oriented bulk and of the final slab, with a NOTE when it
+    vanished everywhere (a non-magnetic start gives the same result, faster) or when the
+    surface is magnetic and the bulk is not;
   - the slab: cell, stacking, termination, layer, symmetry of the faces;
   - σ at the converged slab in meV/Å², J/m² and meV per surface atom; the fit
     (Fiorentini–Methfessel) through the converged slabs compared with it;
