@@ -63,6 +63,7 @@ its modules copied and adapted (do not import from XBulk, do not change XBulk fr
   The reconstruction study (seeds, terminations, its own convergence) is for later.
   Awaiting the user's commit.
 - 2026-12-16 (late): `qe.ions.upscale: 1` by default (`qe_input.DEFAULTS`, template, short): the user's conv_thr is kept for the whole relax (pw.x's 100 lowered it to conv_thr/100, below the noise floor of Au_111_smoke_v2). Awaiting the user's commit.
+- 2026-12-16 (night): the empty `&FCP` and `&RISM` that ASE writes are removed from every pw.x input (`qe_input._drop_unused_namelists`; unknown to pw.x before 7.1, never used; the same in XBulk and XSurf). Awaiting the user's commit.
 - Jobs: 1 GPU, 8 CPUs, `pw.x -nk 1`, 2 hours (the user's practice): restarts do the rest.
 - The global log is ~/.xsurf/xsurf.log ($XSURF_HOME in the tests); job script variable $XSURF_NAME.
 

@@ -229,6 +229,8 @@ form (interfaces, dissociations).
 - Polar slabs: only a note; the dipole correction is the user's, in `qe`.
 - ecutwfc and k-density are taken from the bulk, not converged again for the slab (a later option).
 - `bulk_reference: primitive`: σ(N) drifts linearly with N (measured in the results, not removed).
+- ASE 3.29 writes empty `&FCP` and `&RISM` namelists (known only since QE 7.1): removed by
+  `qe_input._drop_unused_namelists` (2026-12-16, user; the same in XBulk).
 
 ## 7. Steps (the user commits each one)
 

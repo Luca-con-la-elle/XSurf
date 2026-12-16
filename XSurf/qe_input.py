@@ -135,6 +135,21 @@ def _set_magnetization(text, values):
     return text.replace("&SYSTEM\n", "&SYSTEM\n" + lines)
 
 
+# Namelists that ASE (3.29) writes even when empty, and that neither XBulk nor
+# XSurf ever fills: &FCP (fictitious charge particle) and &RISM (solvation)
+# exist only since QE 7.1, so an empty one is at best useless and at worst an
+# error ("reading namelist ...") for an older pw.x (user, 2026-12-16).
+UNUSED_NAMELISTS = ("FCP", "RISM")
+
+
+def _drop_unused_namelists(text):
+    """The pw.x input `text` without the EMPTY namelists UNUSED_NAMELISTS
+    ("&FCP" followed directly by its closing "/"). A namelist with content is
+    kept. Used by pw_input on ASE's text."""
+    names = "|".join(UNUSED_NAMELISTS)
+    return re.sub(rf"^&(?:{names})[ \t]*\n\s*/[ \t]*\n", "", text, flags=re.M | re.I)
+
+
 def pw_input(config, atoms, kpoints, calculation, prefix, outdir="./tmp", nosym=False,
              restart=False):
     """The text of one pw.x input file.
@@ -161,4 +176,5 @@ def pw_input(config, atoms, kpoints, calculation, prefix, outdir="./tmp", nosym=
         pseudopotentials=config.pseudos,
         kpts=kpoints, koffset=(0, 0, 0),     # no shift: the grid contains Gamma
         crystal_coordinates=True)
-    return _set_magnetization(buffer.getvalue(), config.starting_magnetization)
+    return _set_magnetization(_drop_unused_namelists(buffer.getvalue()),
+                              config.starting_magnetization)

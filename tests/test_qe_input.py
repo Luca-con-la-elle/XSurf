@@ -37,7 +37,9 @@ def test_slab_relax_input(config):
     oriented = orient(config.structure, (1, 1, 1))
     slab = build_slab(oriented, 0, 4, 10.0)
     text = pw_input(config, slab, (16, 16, 1), "relax", "Au_slab")
-    # ASE writes every namelist, empty ones too (&CELL, &FCP, &RISM): check the keys
+    # ASE writes every namelist, empty ones too (&CELL): check the keys. The empty
+    # &FCP and &RISM are removed (qe_input._drop_unused_namelists: unknown before QE 7.1)
+    assert "&FCP" not in text and "&RISM" not in text and "&IONS" in text
     assert "calculation      = 'relax'" in text
     assert "ion_dynamics     = 'bfgs'" in text and "cell_dynamics" not in text
     assert "upscale          = 1\n" in text            # the user's conv_thr all along
