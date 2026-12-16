@@ -2,7 +2,7 @@
 
 Written once, when the walk of workflow.py reaches its end (workflow.advance,
 before "DONE" in the log), as in XBulk. Plain text, for a person to read:
-  1. the run: surface, bulk, pseudopotentials, spin, and the magnetization of
+  1. the run: the version of XSurf that wrote the file (code_version), surface, bulk, pseudopotentials, spin, and the magnetization of
      the oriented bulk and of the final slab(s), with a note on the rule of
      PLAN.md (magnetization_lines, as XBulk's);
   2. the slab: surface cell, stacking, termination, layers, symmetry of the faces;
@@ -27,7 +27,10 @@ The UPF files are read here and only here, for the note on dual (as XBulk).
 """
 
 import re
+import subprocess
 import time
+from importlib.metadata import PackageNotFoundError, version
+from pathlib import Path
 
 import numpy as np
 import spglib
@@ -180,6 +183,38 @@ def magnetization_lines(spin, starting_magnetization, moments):
     return lines
 
 
+def code_version():
+    """The version of XSurf that runs, for the results file (text): the package
+    version (pyproject.toml) and, when the package is a git clone, the branch,
+    the commit and its date, and "uncommitted changes" if tracked files differ
+    from it. E.g. "XSurf 0.1.0, git master 1a2b3c4 (2026-12-16)". As XBulk's
+    output.code_version (user, 2026-12-16: results of different versions, or of
+    clones on different clusters, must not be confused). It is the version that
+    WROTE the file; the calculations of a long run may come from an earlier one.
+    Never raises: without git, or outside a clone, only the package version.
+    """
+    try:
+        text = f"XSurf {version('xsurf')}"
+    except PackageNotFoundError:            # run from the sources, not installed
+        text = "XSurf (version unknown)"
+    folder = Path(__file__).resolve().parent
+
+    def git(*args):
+        result = subprocess.run(["git", "-C", str(folder), *args], capture_output=True,
+                                text=True, timeout=10)
+        if result.returncode != 0:
+            raise OSError(result.stderr)
+        return result.stdout.strip()
+
+    try:
+        commit = git("log", "-1", "--format=%h (%cd)", "--date=short")
+        branch = git("rev-parse", "--abbrev-ref", "HEAD")
+        dirty = git("status", "--porcelain", "--untracked-files=no")
+    except (OSError, subprocess.SubprocessError):
+        return text
+    return f"{text}, git {branch} {commit}" + (", uncommitted changes" if dirty else "")
+
+
 def text(config, result):
     """The text of the results file (see the module docstring). Used by write."""
     surface = config.surface
@@ -193,6 +228,7 @@ def text(config, result):
 
     # 1. the run
     add(f"XSurf results: {config.prefix}    ({time.strftime('%Y-%m-%d %H:%M')})")
+    add(f"written by: {code_version()}")
     add(f"input: {config.source}")
     structure = config.structure
     bulk = (f"bravais {structure.bravais}: " + ", ".join(f"{k} = {v:g}" for k, v in

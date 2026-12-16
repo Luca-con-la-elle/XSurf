@@ -205,6 +205,7 @@ output, the line of `slurm-<job>_<task>.out` that says why (time limit, memory, 
 ## 5. What you get
 
 - **the results**: `<run_dir>/<prefix>/<prefix>_results.txt`:
+  - the version of XSurf that wrote it ("written by: XSurf 0.1.0, git master <commit> (<date>)");
   - the magnetization of the bulk reference and of the final slab, with a NOTE when it
     vanished everywhere (a non-magnetic start gives the same result, faster) or when the
     surface is magnetic and the bulk is not;

@@ -22,6 +22,7 @@ def test_results_file(make_config, cluster):
     assert Log().entries[-1][3] == f"DONE {path}"
     text = path.read_text()
     for expected in (
+            "written by: XSurf ",                     # output.code_version
             "surface (1, 1, 1) of the bulk bravais fcc: a = 4.08",
             "angle 120.00 deg, area 7.2081 A^2", "stacking: A(Au) B(Au) C(Au)",
             "a layer = 1 plane(s), 1 atom(s)",
