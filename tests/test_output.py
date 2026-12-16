@@ -35,7 +35,7 @@ def test_results_file(make_config, cluster):
             "top/bottom asymmetry of the spacings: 0.000 %",
             "ecutrho = 200 Ry (dual = 4, your choice)", "note: Au.upf: ?; no suggested cutoffs",
             "slab 1x1 8 8 1, oriented bulk 8 8 8", "P = 0.30 kbar   (~0 if a is the equilibrium",
-            "tolerance: 0.5 meV/A^2 on sigma (layers: direct and fit; vacuum: direct)", "qe settings: system: degauss = 0.01"):
+            "tolerance: 0.5 meV/A^2 on sigma (layers: vs sigma(last) and fit N..last; vacuum: spread)", "qe settings: system: degauss = 0.01"):
         assert expected in text, expected
     assert "Supercell" not in text and "NOT equivalent" not in text
     # the layer table: one row per slab, the chosen one marked, the fit from

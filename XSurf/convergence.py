@@ -1,9 +1,13 @@
 """The convergence rule of the layer and vacuum sweeps (PLAN.md, section 2).
 
-XBulk's rule (convergence.py there), generalized to any list of quantities,
-each with its tolerance (XBulk: energy and pressure; XSurf: the surface
-energy sigma in meV/A^2, docs/surface_energy.md, section 6). A point of a
-sweep is converged if:
+Two rules (docs/surface_energy.md, section 6):
+- the LAYERS, converged_against (user, 2026-12-16): every slab from N to the
+  last within the tolerance of sigma(last) and of the fit through N..last,
+  with at least 3 slabs after N;
+- the VACUUM, converged_index: XBulk's rule (convergence.py there),
+  generalized to any list of quantities, each with its tolerance (XBulk:
+  energy and pressure; XSurf: sigma in meV/A^2). A point of a sweep is
+  converged if:
 - at least `min_after` (3) later points have been computed, and
 - that point and ALL later ones agree: for every quantity, (largest - smallest)
   over those points is below its tolerance.
@@ -44,32 +48,49 @@ def converged_index(series, tolerances, min_after=3):
     return None
 
 
-def converged_with_fit(values, growing_fits, tolerance, min_after=3):
-    """Index of the first point converged for the direct values AND for the
-    fit (user, 2026-12-15: both results must be converged), or None. Used by
+def deviation(values, reference_fit, i):
+    """How far the slabs i..last are from the two references of slab i, in the
+    units of values: max over j >= i of |v_j - v_last| and |v_j - reference_fit|
+    (user, 2026-12-16). None without a fit. Used by converged_against and
+    output.text (the column "dev" of the layer table)."""
+    if reference_fit is None:
+        return None
+    last = values[-1]
+    return max(max(abs(v - last), abs(v - reference_fit)) for v in values[i:])
+
+
+def converged_against(values, tail_fits, tolerance, min_after=3):
+    """Index of the first converged slab of the layer sweep, or None (user,
+    2026-12-16, replacing the growing fits of 2026-12-15). Used by
     workflow.Replay.sweep for the layers.
 
-    values:        the direct sigma of each slab (meV/A^2), in sweep order
-    growing_fits:  for each point i, the sigma of the line fitted through the
-                   slabs i..j, for j = i + min_after ... last
-                   (surface.growing_fits): windows that START at i and grow
-    tolerance:     meV/A^2
-    A point i is converged if converged_index's rule holds for values[i:]
-    (at least min_after later points, spread below the tolerance) and the
-    fits that start at i agree within the tolerance: adding slabs no longer
-    moves the fitted sigma. Why windows that grow from i and not windows that
-    end at the last slab: a fit through the last few slabs only extrapolates
-    their oscillation (Au(111): 47.9 meV/A^2 from N = 15-18, 45.3 from 16-18),
-    so the rule would get worse with more slabs; growing windows average
-    more and more slabs (docs/surface_energy.md, section 6).
+    values:     the direct sigma of each slab (meV/A^2), in sweep order
+    tail_fits:  for each slab i, the sigma of the line fitted through the
+                slabs i..last (surface.tail_fits, meV/A^2; None if too few)
+    tolerance:  meV/A^2
+    Slab i is converged if at least min_after slabs come after it (so its fit
+    has at least 4 points, surface.MIN_FIT_POINTS) and every
+    slab j from i to the last is within the tolerance of BOTH references:
+      - the thickest slab computed, sigma(last);
+      - the fit through the slabs i..last (Fiorentini-Methfessel), the best
+        estimate of sigma from the slabs that the rule declares converged.
+    Why these: the direct sigma of a slab is compared with the best estimates
+    (accuracy), not only with its neighbours (stability); the fit does not
+    depend on eps_bulk (it is the intercept), so it also checks the bulk
+    reference (output.text, the drift per layer). Why the fit through i..last
+    and not through every slab: the thin slabs, not converged, would bias it
+    for ever (an exponential approach sigma(N) = sigma_inf + c exp(-N/l)
+    needed 31 slabs, or never converged); slabs i..last are those claimed to be
+    in the asymptotic regime. The band is +-tolerance around each reference,
+    so two slabs may differ by up to 2 x tolerance (converged_index, used for
+    the vacuum, asks max - min < tolerance).
     """
     values = list(values)
-    if len(growing_fits) != len(values):
-        raise ValueError("one list of growing fits per point")
+    if len(tail_fits) != len(values):
+        raise ValueError("one tail fit per point")
     for i in range(len(values) - min_after):
-        fits = list(growing_fits[i])
-        if (max(values[i:]) - min(values[i:]) < tolerance and fits
-                and max(fits) - min(fits) < tolerance):
+        dev = deviation(values, tail_fits[i], i)
+        if dev is not None and dev < tolerance:
             return i
     return None
 

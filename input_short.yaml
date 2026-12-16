@@ -42,7 +42,7 @@ convergence:                       # R
     start: 8.0                     #    Angstrom; the layer sweep uses the middle value
     step: 2.0
     nstep: 4
-  sigma_meV_A2: 3.0                # O  tolerance on sigma, meV/A^2 (layers: direct and fit)
+  sigma_meV_A2: 3.0                # O  tolerance on sigma, meV/A^2 (layers: vs sigma(last) and fit N..last)
   max_extra: 10                    # O  points that may be added to a sweep
 
 thresholds:                        # O  pw.x thresholds (defaults shown)

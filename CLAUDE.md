@@ -26,8 +26,8 @@ its modules copied and adapted (do not import from XBulk, do not change XBulk fr
 
 ## Where we are
 - 2026-12-15: steps 0-5 and the restarts committed; tolerance on σ in meV/Å² (`sigma_meV_A2`,
-  default 3), layers converged on the direct σ AND the growing fits (299 tests); conv_thr default 1e-8 as XBulk; awaiting the
-  user's commit. Never run on a real cluster: next the test cluster (TESI/prove_XSurf/README.md).
+  default 3), layers converged on the direct σ AND the growing fits (299 tests; replaced on
+  2026-12-16, see below); conv_thr default 1e-8 as XBulk; committed. Never run on a real cluster: next the test cluster (TESI/prove_XSurf/README.md).
 - 2026-12-15: the daemon restarts itself when the package's files change (`daemon.code_mtime`,
   os.execv), ported from XBulk; awaiting the user's commit.
 - 2026-12-15 (later): magnetization rule "in doubt, start magnetic" (PLAN.md section 4, as
@@ -38,7 +38,12 @@ its modules copied and adapted (do not import from XBulk, do not change XBulk fr
   the input (forced true for the oriented bulk); `surface.bulk_reference: oriented | primitive`
   (config.BULK_REFERENCES; primitive = the primitive cell with the user's grid, cheap; the drift of
   σ per layer from the fit in the results); parser typo fixed; 308 tests, awaiting the user's commit.
-- 2026-12-16: the user keeps the fit criterion and wants it TESTED on the cluster (production slabs
+- 2026-12-16 (later): NEW layer rule (user): N* when >= 3 slabs follow and every slab from N on is
+  within ±tol of σ(last) AND of the fit through N..last, >= 4 slabs (`convergence.converged_against`,
+  `surface.tail_fits`, replacing converged_with_fit / growing_fits); the fit through EVERY slab was
+  rejected (thin slabs bias it for ever: 31 slabs or never on an exponential model). Layer table:
+  columns `fit N..` and `dev`. Vacuum unchanged (spread). 308 tests, awaiting the user's commit.
+- 2026-12-16: the user wants the layer rule TESTED on the cluster (production slabs
   ≲ 10 layers); asymmetric faces (odd N of hcp(10-10)), the recentred vacuum and a rattle in Å
   without strict face symmetry are accepted (PLAN.md section 1). Second round of cluster tests
   filled from prove_XBulk (TESI/prove_XSurf/README.md): Au_111_smoke_v2, graphite_0001_d3,

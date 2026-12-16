@@ -17,8 +17,9 @@ The sequence (PLAN.md, section 2):
      of the vacuum sweep (config.Sweep.middle)                              1_layers
   2. vacuum sweep at the chosen N*, each relax from the relaxed (N*, V_ref)  2_vacuum
      (each sweep: the surface energy sigma in meV/A^2 within sigma_meV_A2;
-     the layers: the direct sigma AND the fit through the slabs,
-     convergence.converged_with_fit; the vacuum: convergence.converged_index;
+     the layers: every slab from N* on within the tolerance of sigma(last)
+     and of the fit through N*..last, convergence.converged_against;
+     the vacuum: convergence.converged_index;
      a point added with the same step while none is converged, at most max_extra)
   3. recheck: (N_max, V*) against (N*, V*); lost -> the layer sweep again at
      V* from N*, then the vacuum sweep at the new N*                         3_check_p<n>,
@@ -69,12 +70,12 @@ from dataclasses import dataclass, replace
 import numpy as np
 
 from . import output, slurm
-from .convergence import converged_index, converged_with_fit, next_step
+from .convergence import converged_against, converged_index, next_step
 from .parser import read_output
 from .qe_input import calculation_name, pw_input
 from .slab import build_slab, kpoint_grids, orient, oriented_bulk, rattle, repeat
 from .structure import build_atoms
-from .surface import fit, growing_fits, per_surface_atom, surface_energy
+from .surface import fit, per_surface_atom, surface_energy, tail_fits
 
 # Most passes of the recheck (3) and of the supercell check (5) before the run stops.
 MAX_PASSES = 3
@@ -383,8 +384,9 @@ class Replay:
         the other one `fixed`, with the step and nstep of the input. Returns
         (points, index of the chosen one). The rule, on sigma in meV/A^2 with
         tolerance config.Config.sigma_tol: for the layers
-        convergence.converged_with_fit (the direct sigma AND the fit through
-        the slabs, surface.growing_fits, user 2026-12-15); for the vacuum
+        convergence.converged_against (every slab from N on within the
+        tolerance of sigma(last) and of the fit through N..last,
+        surface.tail_fits, user 2026-12-16); for the vacuum
         convergence.converged_index on the direct sigma (the fit is in N only)."""
         config = self.config
         sweep = replace(config.layers if parameter == "layers" else config.vacuum, start=start)
@@ -399,9 +401,9 @@ class Replay:
             sigmas = [p.sigma * 1000 for p in points]
             if parameter == "layers":
                 area = self.area * supercell[0] * supercell[1]
-                fits = [[s * 1000 for s in row] for row in
-                        growing_fits([p.n_atoms for p in points], [p.energy for p in points], area)]
-                index = converged_with_fit(sigmas, fits, config.sigma_tol)
+                fits = [None if s is None else s * 1000 for s in
+                        tail_fits([p.n_atoms for p in points], [p.energy for p in points], area)]
+                index = converged_against(sigmas, fits, config.sigma_tol)
             else:
                 index = converged_index([sigmas], [config.sigma_tol])
             action, detail = next_step(index, n, n_initial, config.max_extra)

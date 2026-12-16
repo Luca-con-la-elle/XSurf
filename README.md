@@ -91,12 +91,16 @@ Choose `termination` here when there is more than one (compounds, hcp(10-10), ..
 
 ### The convergence, in short
 
-- σ itself is converged, in meV/Å²: a point is converged when at least 3 later points have
-  been computed and all of them agree within `sigma_meV_A2` (default 3 meV/Å², ≈ 7 % of σ of
-  Au: few layers on purpose; σ oscillates with the number of layers, so a tolerance below
-  ~1 meV/Å² may never converge: docs/surface_energy.md, section 6). For the layers the fit
-  (Fiorentini–Methfessel) must be converged too: the fits through the slabs N..N+3,
-  N..N+4, ..., N..last agree within the same tolerance. The vacuum: the direct σ only.
+- σ itself is converged, in meV/Å², with the tolerance `sigma_meV_A2` (default 3 meV/Å², ≈ 7 %
+  of σ of Au: few layers on purpose; σ oscillates with the number of layers, so a tolerance
+  below ~1 meV/Å² may never converge: docs/surface_energy.md, section 6).
+- **Layers**: N is chosen when at least 3 slabs come after it and every slab from N to the last
+  is within the tolerance of both σ(last), the thickest slab, and the fit
+  (Fiorentini–Methfessel) through the slabs N..last (at least 4), the best estimate of σ. The layer table
+  of the results shows both: `fit N..` and `dev` (the largest distance; N passes when
+  `dev` < tolerance). The fit through every slab is not used: the thin slabs would bias it.
+- **Vacuum**: a point is converged when at least 3 later points have been computed and all of
+  them agree within the tolerance (largest − smallest of the direct σ).
 - Layers first, at the vacuum in the middle of the vacuum sweep; then the vacuum at the chosen
   number of layers, each relax starting from the relaxed slab; then the most converged number
   of layers is computed at the chosen vacuum: if it disagrees, the layers are swept again
@@ -176,8 +180,8 @@ where it is (give more `--time`, or a larger `max_restarts`).
   - σ at the converged slab in meV/Å², J/m² and meV per surface atom; the fit
     (Fiorentini–Methfessel) through the converged slabs compared with it, and its slope
     against ε_bulk with the drift of σ per layer that it means (the bulk reference above);
-  - the layer sweep: σ, Boettger's σ, the fit from N to the last slab and the spread of the
-    growing fits from N (the second half of the rule), the relaxation energy (relaxes from the ideal slab), Δd12
+  - the layer sweep: σ, Boettger's σ, the fit from N to the last slab and `dev`, the largest
+    distance of the slabs from N on to σ(last) or to that fit (the rule), the relaxation energy (relaxes from the ideal slab), Δd12
     and Δd23 per number of layers; the vacuum sweep; the recheck;
   - the final relaxed slab as `CELL_PARAMETERS angstrom` and `ATOMIC_POSITIONS angstrom`, and
     its relaxation plane by plane (displacement from the bulk position, Δd_ij %, rumpling,

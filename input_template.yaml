@@ -394,7 +394,7 @@ surface:
 #             2026-12-15). sigma oscillates with the number of layers (quantum size
 #             effects, ~1 meV/A^2 in Au(111) up to 18 layers), so below ~1 the
 #             layers may never converge: docs/surface_energy.md, section 6.
-#             On the old Au(111) data: 3 -> 3 layers, 2 -> 4, 1 -> 9.
+#             On the old Au(111) data: 3 -> 3 layers, 2 -> 3, 1 -> 9, 0.5 -> 12.
 #   max_extra: OPTIONAL, default 10: points that may be added to EACH sweep
 #             (then the run stops: widen the sweep or relax the tolerance). It
 #             also bounds how many times a calculation is submitted from scratch
@@ -402,15 +402,22 @@ surface:
 #
 # The sigma of a slab (docs/surface_energy.md):
 #     sigma = (E_slab - N_atoms eps_bulk) / (2 A)
-# E_slab the relaxed energy, eps_bulk the energy per atom of the oriented bulk,
+# E_slab the relaxed energy, eps_bulk the energy per atom of the bulk reference,
 # A the area of the surface cell, 2 faces.
-# The rule (as XBulk): a point is converged when at least 3 later points have
+# The LAYERS (user, 2026-12-16): N is converged when at least 3 slabs come after
+# it and EVERY slab from N to the last is within the tolerance of both
+#   - sigma(last), the thickest slab computed, and
+#   - the fit E = N_atoms eps + 2 A sigma (Fiorentini-Methfessel) through the
+#     slabs N..last (the slabs declared converged: the thin ones would bias it),
+#     always at least 4 slabs (N and the 3 after it).
+# (+-tolerance around each: two slabs may differ by up to 2 x tolerance.)
+# The results file shows, per N, the fit N..last and "dev", the largest of those
+# distances: N is converged when dev < tolerance.
+# The VACUUM (as XBulk): a point is converged when at least 3 later points have
 # been computed and the point and ALL later ones agree within the tolerance
-# (largest - smallest). For the LAYERS also the fit E(N) = N_atoms eps + 2 A sigma
-# (Fiorentini-Methfessel) must be converged: the fits through the slabs N..N+3,
-# N..N+4, ..., N..last agree within the same tolerance (user, 2026-12-15). The
-# vacuum: the direct sigma only. The first converged point is chosen (N*, V*);
-# otherwise one point is added with the same step, at most max_extra.
+# (largest - smallest), on the direct sigma.
+# The first converged point is chosen (N*, V*); otherwise one point is added with
+# the same step, at most max_extra.
 # The recheck (step 3): the largest number of layers computed, at V*, against
 # N* at V*: if they differ by more than the tolerance, the layer sweep is done
 # again at V* (from N*), then the vacuum sweep at the new N* (at most 3 passes).

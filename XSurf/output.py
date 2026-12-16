@@ -31,7 +31,8 @@ import numpy as np
 
 from .kpoints import spacings
 from .slab import build_slab, face_exchange, orient, repeat
-from .surface import EV_PER_A2_IN_J_PER_M2, boettger, growing_fits, relaxation
+from .convergence import deviation
+from .surface import EV_PER_A2_IN_J_PER_M2, boettger, relaxation, tail_fits
 
 # Usual ecutrho / ecutwfc per kind of pseudopotential (UPF pseudo_type), as XBulk.
 USUAL_DUAL = {"NC": "4", "SL": "4", "US": "8-12", "PAW": "8-12"}
@@ -226,12 +227,13 @@ def text(config, result):
     # 4. the layer sweep
     points = result.layer_points
     sigma_b = boettger([p.n_atoms for p in points], [p.energy for p in points], area)
-    fits = growing_fits([p.n_atoms for p in points], [p.energy for p in points], area)
+    fits = tail_fits([p.n_atoms for p in points], [p.energy for p in points], area)
+    sigmas = [p.sigma for p in points]
     add(f"\n== Layer sweep (vacuum {result.layer_vacuum:g} A) ==")
     add(f"{'N':>3s} {'atoms':>5s} {'E (eV)':>16s} {'sigma meV/A^2':>13s} {'J/m^2':>7s}"
-        f" {'meV/atom':>9s} {'Boettger':>9s} {'fit N..':>8s} {'spread':>7s} {'E_relax':>8s}"
+        f" {'meV/atom':>9s} {'Boettger':>9s} {'fit N..':>8s} {'dev':>7s} {'E_relax':>8s}"
         f" {'Dd12 %':>7s} {'Dd23 %':>7s}")
-    for p, b, row in zip(points, sigma_b, fits):
+    for i, (p, b, reference) in enumerate(zip(points, sigma_b, fits)):
         planes = relaxation(ideal_slab(config, oriented, p), p.relaxed).planes
         d12 = f"{planes[0].spacing_change:+7.2f}" if len(planes) > 1 and \
             planes[0].spacing_change is not None else f"{'-':>7s}"
@@ -240,13 +242,15 @@ def text(config, result):
         boett = f"{b * 1000:9.3f}" if b is not None else f"{'-':>9s}"
         relax = f"{p.relaxation * 1000:8.3f}" if p.relaxation is not None else f"{'-':>8s}"
         mark = " <" if p.layers == final.layers else ""
-        fitted = f"{row[-1] * 1000:8.3f}" if row else f"{'-':>8s}"
-        spread = f"{(max(row) - min(row)) * 1000:7.3f}" if row else f"{'-':>7s}"
+        fitted = f"{reference * 1000:8.3f}" if reference is not None else f"{'-':>8s}"
+        dev = deviation(sigmas, reference, i)
+        dev = f"{dev * 1000:7.3f}" if dev is not None else f"{'-':>7s}"
         add(f"{p.layers:3d} {p.n_atoms:5d} {p.energy:16.6f} {p.sigma * 1000:13.3f}"
             f" {p.sigma * EV_PER_A2_IN_J_PER_M2:7.4f} {p.per_atom:9.2f} {boett}"
-            f" {fitted} {spread} {relax} {d12} {d23}{mark}")
-    add("fit N..: sigma of the fit through the slabs from N to the last one; spread: of the fits"
-        " from N through 4, 5, ... slabs (both must be within the tolerance, like sigma)")
+            f" {fitted} {dev} {relax} {d12} {d23}{mark}")
+    add("fit N..: sigma of the fit through the slabs from N to the last one (at least 4 slabs); dev: the largest"
+        " distance of a slab from N on to sigma(last) or to fit N.. (the rule: dev < tolerance,"
+        " with at least 3 slabs after N)")
     add("E_relax: (E_first - E_final) / 2A, meV/A^2, only for relaxes from the ideal slab")
 
     # 5. the vacuum sweep and the recheck
@@ -309,7 +313,7 @@ def text(config, result):
     if config.surface.bulk_reference == "primitive":
         add("  note: eps_bulk from the primitive cell with your grid (bulk_reference primitive): "
             "its k-point error does not cancel with the slabs'; the drift per layer is above")
-    add(f"tolerance: {tol:g} meV/A^2 on sigma (layers: direct and fit; vacuum: direct);  "
+    add(f"tolerance: {tol:g} meV/A^2 on sigma (layers: vs sigma(last) and fit N..last; vacuum: spread);  "
         f"max_extra = {config.max_extra}")
     add("pw.x thresholds: " + "; ".join(
         f"{group}: " + ", ".join(f"{k} = {v:g}" for k, v in values.items())

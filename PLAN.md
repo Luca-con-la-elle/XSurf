@@ -7,9 +7,10 @@ there, and its lattice, ecutwfc, dual and k-point grid are the input here.
 Details: [docs/slab_generation.md](docs/slab_generation.md) (the slab from the Miller indices),
 [docs/surface_energy.md](docs/surface_energy.md) (σ, the fit, the relaxation analysis).
 
-Status (2026-12-16): steps 0-5, restarts, tolerance on σ in meV/Å² (direct and fit), conv_thr
-1e-8, magnetization rule committed; 2026-12-16: template rewritten entry by entry, `tstress`
-shown in `qe`, `surface.bulk_reference` (308 tests), awaiting the user's commit. Next: the
+Status (2026-12-16): steps 0-5, restarts, tolerance on σ in meV/Å², conv_thr 1e-8,
+magnetization rule, template entry by entry, `tstress` in `qe`, `surface.bulk_reference`
+committed; 2026-12-16 (later): the layer rule against σ(last) and the fit N..last (308 tests),
+awaiting the user's commit. Next: the
 second round of cluster tests (section 7), filled from prove_XBulk.
 
 ---
@@ -46,14 +47,17 @@ second round of cluster tests (section 7), filled from prove_XBulk.
   Tolerance on σ itself, `sigma_meV_A2` in meV/Å² (user, 2026-12-15, replacing the per-atom one of
   2026-12-14, which made open faces stricter and needed N* = 14 on Au(111)): the same precision
   for every face. Default **3 meV/Å²** (user: as few layers as possible, supercells and adsorbates
-  multiply the atoms). **Layers: the direct σ AND the fit** (user, 2026-12-15): the growing fits
-  from N (slabs N..N+3, ..., N..last) agree within the tolerance; vacuum: direct σ only.
-  On the old Au(111) data: 3 → N* = 3, 2 → 4, 1 → 9 (docs/surface_energy.md, section 6).
+  multiply the atoms). **Layers: against σ(last) and the fit** (user, 2026-12-16, replacing the
+  growing fits of 2026-12-15): N is converged when ≥ 3 slabs follow and every slab from N to the
+  last is within ±tol of σ(last) AND of the fit through N..last, at least 4 slabs
+  (`surface.MIN_FIT_POINTS`; `convergence.converged_against`;
+  the fit through every slab was rejected: the thin slabs bias it for ever, docs/surface_energy.md,
+  section 6); vacuum: XBulk's spread rule on the direct σ.
+  On the old Au(111) data: 3 → N* = 3, 2 → 3, 1 → 9, 0.5 → 12 (docs/surface_energy.md, section 6).
 - No dipole correction by default (symmetric slabs); a note for polar or asymmetric slabs.
-- **Decisions of 2026-12-16** (user): the fit half of the layer rule is KEPT and tested on the
-  cluster (production slabs should stay ≲ 10 layers; the fit is also a check of the two
-  formulas; subtlety: for the point with exactly 3 later slabs there is a single fit, so that
-  half cannot fail there); slabs whose two faces differ (hcp(10-10) with odd N) and their
+- **Decisions of 2026-12-16** (user): the fit stays in the layer rule, now as a REFERENCE
+  (σ of every slab from N on compared with σ_fit(N..last) and σ(last), above), to be tested on the
+  cluster (production slabs should stay ≲ 10 layers); slabs whose two faces differ (hcp(10-10) with odd N) and their
   oscillation of σ are accepted (hence the larger tolerance than in the bulk); the vacuum of a
   relax started from a relaxed slab (thickness + vacuum, a few 0.01 Å off) is fine; the rattle
   stays in Å, the symmetric copy on the two faces is not essential; the bulk reference may be the
@@ -72,7 +76,7 @@ second round of cluster tests (section 7), filled from prove_XBulk.
 
 - Each sweep: the relaxed σ (meV/Å²) of each point with XBulk's convergence rule
   (`convergence.converged_index`, generalized to a list of (values, tolerance)); the layer sweep
-  with `convergence.converged_with_fit` (+ `surface.growing_fits`). The recheck, the supercell
+  with `convergence.converged_against` (+ `surface.tail_fits`). The recheck, the supercell
   delta and its check compare σ in meV/Å² with the same tolerance.
 - **Each slab computed once**: a slab is (layers, vacuum, supercell); the first phase that asks for
   it computes it, later phases reuse it (`workflow.Replay.calc`): the point V_ref of the vacuum
@@ -131,7 +135,7 @@ surface:
 convergence:
   layers: {start: 3, step: 1, nstep: 5}     # start >= 1 (AAA or ABAB stackings)
   vacuum: {start: 8, step: 2, nstep: 4}       # Angstrom
-  sigma_meV_A2: 3.0            # tolerance on sigma, meV/A^2 (layers: direct and fit)
+  sigma_meV_A2: 3.0            # tolerance on sigma, meV/A^2 (layers: vs sigma(last) and fit N..last)
   max_extra: 10
 thresholds: / qe: / run_dir: / outdir: / cluster:              # as XBulk
 ```
@@ -225,7 +229,7 @@ Second round (2026-12-16, prove_XSurf/README.md, inputs filled from the newest p
 `bulk_reference: primitive`), `Ni_111_nc` (Ni_fcc_novdw: a 3.52480 from the BM fit of its E(V),
 120 Ry, k 15, noncollinear; `Ni_111_us` not runnable: Ni_fcc_us failed in the cutoff sweep),
 `Si_001` (Si_diamond: a 5.46885, 35 Ry, k 10; the only test of steps 4-5). Main goal: the
-fit criterion of the layers (columns `fit N..` and `spread` of the layer table).
+layer rule against σ(last) and the fit (columns `fit N..` and `dev` of the layer table).
 Then the error-handling phase, as XBulk.
 
 ## 8. Open points for the discussion of step 0

@@ -108,10 +108,10 @@ weighs on σ (small for Au(111), larger for open faces). An unrelaxed σ is not 
 
 ## 6. Convergence in N and in vacuum
 
-- The rule of XBulk (convergence.py): a point is converged when at least 3 later points have been
-  computed and the point and all the later ones agree, i.e. the spread of σ_relaxed is below the
-  tolerance. The first converged point is chosen; points are added with the same step, at most
-  `max_extra`.
+- The rule of XBulk (`convergence.converged_index`), used for the **vacuum**: a point is converged
+  when at least 3 later points have been computed and the point and all the later ones agree, i.e.
+  the spread of σ_relaxed is below the tolerance. The first converged point is chosen; points are
+  added with the same step, at most `max_extra` (also for the layers).
 - Tolerance on σ itself, `sigma_meV_A2` in meV/Å² (user, 2026-12-15). It replaced the tolerance
   per surface atom of 2026-12-14 (σ·A/n_layer in meV/atom): that one means tol_σ = tol × n_layer/A,
   i.e. a stricter tolerance on σ for open faces (for Au, 1 meV/atom is 0.139 meV/Å² on (111),
@@ -119,22 +119,36 @@ weighs on σ (small for Au(111), larger for open faces). An unrelaxed σ is not 
   precision is the same for every face (what the comparison of faces, Wulff shapes, needs), and
   it does not change with a supercell either. Default **3 meV/Å²** (user, 2026-12-15: as few
   layers as possible, because supercells and adsorbates multiply the atoms).
-- **Layers: direct AND fit** (user, 2026-12-15; `convergence.converged_with_fit`). The fit of
-  section 4 has no value per N but one per window of slabs, so its convergence is defined on
-  windows that start at N and grow: σ_fit(N..N+3), σ_fit(N..N+4), ..., σ_fit(N..last)
-  (`surface.growing_fits`, at least 4 slabs). N is converged when the direct rule holds AND these
-  fits agree within the tolerance: adding slabs no longer moves the fitted σ. Not windows that end
-  at the last slab: a fit through the last few slabs only extrapolates their oscillation
-  (47.9 meV/Å² from N = 15-18, 45.3 from 16-18 in the data below). The vacuum: the direct σ only
-  (the fit is in N).
+- **Layers: against σ(last) and the fit** (user, 2026-12-16; `convergence.converged_against`,
+  replacing the growing fits of 2026-12-15). N is converged when at least 3 slabs come after it
+  and every slab j from N to the last is within the tolerance of BOTH references:
+
+      |σ(j) − σ(last)| < tol   and   |σ(j) − σ_fit(N..last)| < tol      for every j ≥ N,
+
+  σ_fit(N..last) the fit of section 4 through the slabs N..last (`surface.tail_fits`), always at
+  least 4 slabs (`surface.MIN_FIT_POINTS`: N and the 3 after it; never a fit through 2-3). The
+  largest of these distances is the column `dev` of the layer table (`convergence.deviation`).
+  Why: σ(N) is compared with the best estimates (accuracy), not only with its neighbours
+  (stability, the spread of the vacuum rule); σ_fit is the intercept, so it does not depend on
+  ε_bulk and also checks the bulk reference (with `bulk_reference: primitive` a drift of σ(N)
+  moves σ(N) away from σ_fit). Why the fit through N..last and not through every slab computed:
+  the thin slabs, not converged, would bias the fit for ever. On a model
+  σ(N) = σ∞ + c e^(−(N−3)/λ), tol 3 meV/Å², sweep 3-9 + added slabs: c = 10, λ = 1.5 → 31 slabs
+  with the fit through every slab, N* = 6 (last 10) with N..last; c = 15, λ = 2 and c = 20,
+  λ = 3 → never (up to 40) against N* = 9 and 12. The slabs N..last are those that the rule
+  declares asymptotic. A fit through only the last 4-5 slabs extrapolates their oscillation
+  (47.9 meV/Å² from N = 15-18, 41.2 from 17-18 in the data below): such a candidate is simply
+  rejected, the rule stays on the safe side. The band is ±tol around each reference, so two
+  slabs may differ by up to 2·tol (the spread rule asks < tol): looser, on purpose (few layers).
+  The vacuum: the spread of the direct σ only (the fit is in N).
 - **The old Au(111) data** (`Au_Interface/slab_layers_vacuum_conv/layers_convergence.dat`, 3-18
   layers, ε from the hex cell, A = 7.508 Å²): σ·A oscillates with N (quantum size effects, even/odd)
   between 334 and 351 meV/atom at N = 3-8 and still between 339 and 346 at N = 11-18. With XBulk's
   rule: 1 meV/atom never converges; 5 meV/atom → N* = 14; 7.5 meV/atom (= 1 meV/Å²) → N* = 9.
-  In meV/Å² with direct and fit (the rule of XSurf; `last` = the thickest slab computed, the
-  sweep stops at the first converged point): 3 → N* = 3; 2 → 4; 1 → none up to last = 11, 9
-  for last = 12-14, then 11 and 14 (the fits from 9 spread over more than 1 meV/Å² once the
-  slabs 15-18 are in), while the direct rule alone stays at 9.
+  In meV/Å² with the layer rule of XSurf (`last` = the thickest slab computed; the sweep 3-9
+  stops at the first converged slab): 3 → N* = 3; 2 → 3; 1.5 → 5 (last 9); 1 → 9 (last 12);
+  0.5 → 12 (last 16). The growing fits of 2026-12-15 gave 3, 4, 8, 9 and never; the spread rule
+  alone 3, 4, 8, 9, never.
   The fit is steadier: σ_fit = 45.13 / 45.72 / 46.02 meV/Å² from N ≥ 6 / 9 / 12, slope − ε_bulk =
   +0.54 / −0.06 / −0.32 meV/atom. Boettger's ε(N) − ε_bulk oscillates by ±30 meV/atom at small N
   and ±3-6 at N = 13-18 (the noise of section 3).
