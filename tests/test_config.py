@@ -170,3 +170,13 @@ def test_example(write):
     data["outdir"] = "scratch"
     config = load_config(write(data, "Au_111.yaml"))
     assert config.surface.miller == (1, 1, 1) and config.spin == "noncollinear"
+
+
+def test_bulk_reference(write):
+    """surface.bulk_reference: oriented by default, primitive on request,
+    anything else stops (config.BULK_REFERENCES)."""
+    assert load_config(write(BASE)).surface.bulk_reference == "oriented"
+    given = {**BASE, "surface": {**BASE["surface"], "bulk_reference": "primitive"}}
+    assert load_config(write(given)).surface.bulk_reference == "primitive"
+    with pytest.raises(ConfigError, match="bulk_reference"):
+        load_config(write({**BASE, "surface": {**BASE["surface"], "bulk_reference": "fit"}}))

@@ -261,3 +261,21 @@ def test_restart_of_the_oriented_bulk(make_config, cluster):
     folder = next(p for p in (config.run_folder / "0_bulk").iterdir() if p.is_dir())
     assert len(list(folder.glob("*.part*.pwo"))) == 1
     assert "restart_mode     = 'restart'" in (folder / f"{folder.name}.pwi").read_text()
+
+
+def test_primitive_bulk_reference(make_config, cluster):
+    """surface.bulk_reference primitive: step 0 is the scf of the primitive cell
+    of "structure" with the user's grid (config.BULK_REFERENCES), not the
+    oriented bulk; the rest of the run is the same (the fake pw.x gives the
+    same eps in any cell)."""
+    config = make_config(surface={"miller": [1, 1, 1], "bulk_reference": "primitive"})
+    status, result, _ = run_to_end(config, cluster, Model(offset=basic))
+    assert status == "done"
+    assert result.bulk_grid == (8, 8, 8) and not result.bulk_nosym
+    assert result.eps_bulk == pytest.approx(-3.2) and result.layers == 6
+    name = "Au_111_bulk_primitive_k_8_8_8"
+    assert phases(config)["0_bulk"] == [name]
+    text = (config.run_folder / "0_bulk" / name / f"{name}.pwi").read_text()
+    # the fcc primitive cell: one atom, the vectors (a/2)(0, 1, 1) and permutations
+    assert "nat              = 1" in text and "2.04000000" in text
+    assert "nosym" not in text and "tstress          = .true." in text

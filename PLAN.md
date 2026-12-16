@@ -7,9 +7,10 @@ there, and its lattice, ecutwfc, dual and k-point grid are the input here.
 Details: [docs/slab_generation.md](docs/slab_generation.md) (the slab from the Miller indices),
 [docs/surface_energy.md](docs/surface_energy.md) (σ, the fit, the relaxation analysis).
 
-Status (2026-12-15): steps 0-5 and the restarts committed; tolerance on σ in meV/Å², direct and
-fit, conv_thr 1e-8 as XBulk, committed; magnetization rule and note (305 tests), awaiting
-the user's commit. Next: the test cluster (section 7).
+Status (2026-12-16): steps 0-5, restarts, tolerance on σ in meV/Å² (direct and fit), conv_thr
+1e-8, magnetization rule committed; 2026-12-16: template rewritten entry by entry, `tstress`
+shown in `qe`, `surface.bulk_reference` (308 tests), awaiting the user's commit. Next: the
+second round of cluster tests (section 7), filled from prove_XBulk.
 
 ---
 
@@ -49,12 +50,20 @@ the user's commit. Next: the test cluster (section 7).
   from N (slabs N..N+3, ..., N..last) agree within the tolerance; vacuum: direct σ only.
   On the old Au(111) data: 3 → N* = 3, 2 → 4, 1 → 9 (docs/surface_energy.md, section 6).
 - No dipole correction by default (symmetric slabs); a note for polar or asymmetric slabs.
+- **Decisions of 2026-12-16** (user): the fit half of the layer rule is KEPT and tested on the
+  cluster (production slabs should stay ≲ 10 layers; the fit is also a check of the two
+  formulas; subtlety: for the point with exactly 3 later slabs there is a single fit, so that
+  half cannot fail there); slabs whose two faces differ (hcp(10-10) with odd N) and their
+  oscillation of σ are accepted (hence the larger tolerance than in the bulk); the vacuum of a
+  relax started from a relaxed slab (thickness + vacuum, a few 0.01 Å off) is fine; the rattle
+  stays in Å, the symmetric copy on the two faces is not essential; the bulk reference may be the
+  primitive cell to save time (`surface.bulk_reference`, section 2).
 
 ## 2. The sequence (`workflow.py`)
 
 | step | folder | calculations |
 |---|---|---|
-| 0 | `0_bulk` | scf of the oriented bulk cell (u, v, w): ε_bulk per atom, pressure |
+| 0 | `0_bulk` | scf of the bulk reference: ε_bulk per atom, pressure; `surface.bulk_reference` oriented (default: the oriented cell (u, v, w), k errors cancel) or primitive (the primitive cell with the user's grid, cheap, σ drifts by N_at Δε/2A, measured in the results; user 2026-12-16) |
 | 1 | `1_layers` | relax for N = start + i·step layers, at the vacuum V_ref = the middle of the initial vacuum sweep (user, 2026-12-14) |
 | 2 | `2_vacuum` | relax at N*, vacuum = start + i·step, each from the relaxed (N*, V_ref) recentred |
 | 3 | `3_check_pN`, `3_vacuum_pN` | recheck: (N_max, V*) against (N*, V*); lost → layer sweep again at V* (in `3_check_pN`), vacuum sweep again at the new N* (`3_vacuum_pN`), then the recheck again (at most 3 passes) |
@@ -81,9 +90,16 @@ the user's commit. Next: the test cluster (section 7).
   slab N_1,2 = ceil(|b_1,2^slab|/Δk), rounded up to multiples of (s1, s2), N_3 = 1; oriented bulk with
   the same N_1,2 and N_3 = ceil(|b_3|/Δk). Symmetry checked by `kpoints.check_grid` (from XBulk);
   the oriented bulk keeps the cubic symmetries that mix w with u, v, so when its grid breaks them it
-  is computed with `nosym` (docs/surface_energy.md, section 2).
+  is computed with `nosym` (docs/surface_energy.md, section 2). With `bulk_reference: primitive`
+  the reference is the primitive cell with the user's grid as it is (already checked).
+- **Bulk reference** (`surface.bulk_reference`, user 2026-12-16; `config.BULK_REFERENCES`,
+  `workflow.Replay.__init__`): `oriented` (default) or `primitive`. The primitive one does not cancel
+  the k-point error, σ(N) drifts by N_at Δε/2A (~0.07 meV/Å² per layer on Au(111) for 1 meV/atom);
+  the results file gives, for both, ε_fit − ε_bulk and the drift per layer it means
+  (`output.text`). Names `..._bulk_k_...` / `..._bulk_primitive_k_...`: the slabs do not depend on it,
+  so a change with the same prefix recomputes only step 0.
 - **Restarts** (user, 2026-12-15, from the user's `scripts/true_restart.sh`): short jobs (2 h,
-  1 GPU, `-nk 1`) wait little in the queue; a relax (or the scf of the oriented bulk, user
+  1 GPU, `-nk 1`) wait little in the queue; a relax (or the scf of the bulk reference, user
   2026-12-15) stopped by max_seconds is submitted again,
   same input with `restart_mode = 'restart'`, same outdir; stopped parts kept as
   `<name>.part<k>.pwo`; at most `max_restarts` (20) per "XSurf run" (`log.Log.restarts`), then
@@ -111,6 +127,7 @@ surface:
   supercell: [1, 1]            # e.g. [2, 2]: final rattled relax (steps 4-5)
   rattle: 0.05                 # Angstrom, supercell only, fixed seed
   rattle_layers: 2             # outer layers per face (at most N // 2), same displacements on both faces
+  bulk_reference: oriented     # | primitive: the cell of eps_bulk (docs/surface_energy.md, section 2)
 convergence:
   layers: {start: 3, step: 1, nstep: 5}     # start >= 1 (AAA or ABAB stackings)
   vacuum: {start: 8, step: 2, nstep: 4}       # Angstrom
@@ -119,14 +136,18 @@ convergence:
 thresholds: / qe: / run_dir: / outdir: / cluster:              # as XBulk
 ```
 
+`qe` shows every key of XBulk's `qe` section except `cell` (user, 2026-12-16: all of them
+touchable in the input), with `control.tstress: false` (`qe_input.DEFAULTS`): the stress of a slab
+has no meaning (the vacuum is in the volume); the bulk reference always gets `tstress = .true.`.
+
 electron_maxstep 500 for every calculation, as XBulk (user, 2026-12-16: a cap, not a cost;
 prove_XBulk/mixing_tests_Ni).
 
 Thresholds as XBulk: conv_thr 1e-8 (user, 2026-12-15; was 1e-10, below the noise floor of the
 noncollinear slabs of the first cluster test), etot_conv_thr 1e-4, forc_conv_thr 1e-3.
 
-No bulk modulus (removed by the user, 2026-12-15): σ does not need it; the pressure of the oriented
-bulk (≈ 0 if the lattice parameter is the equilibrium one of these settings) is in the results.
+No bulk modulus (removed by the user, 2026-12-15): σ does not need it; the pressure of the bulk
+reference (≈ 0 if the lattice parameter is the equilibrium one of these settings) is in the results.
 
 ## 4. Outputs
 
@@ -137,8 +158,9 @@ bulk (≈ 0 if the lattice parameter is the equilibrium one of these settings) i
 - the final 1x1 slab (and the NxM one): `CELL_PARAMETERS angstrom` + `ATOMIC_POSITIONS`, ready for pw.x;
 - the relaxation analysis (docs/surface_energy.md, section 8): per plane Δz, d_ij, Δd_ij %, rumpling,
   lateral displacement, top/bottom asymmetry; Δd12 and Δd23 against N;
-- notes: UPF / dual (as XBulk), energy and pressure of the oriented bulk;
-- the magnetization (absolute) of the oriented bulk and of the final slab(s), with the notes of
+- notes: UPF / dual (as XBulk), energy and pressure of the bulk reference; ε_fit − ε_bulk and
+  the drift of σ per layer it gives (both references);
+- the magnetization (absolute) of the bulk reference and of the final slab(s), with the notes of
   the rule below (`output.magnetization_lines`).
 
 **Magnetization: the rule** (user, 2026-12-15, the same in XBulk's PLAN.md, section 2): in doubt,
@@ -179,6 +201,7 @@ form (interfaces, dissociations).
   scope. An asymmetric stoichiometric slab gives the average σ of its two faces (a note).
 - Polar slabs: only a note; the dipole correction is the user's, in `qe`.
 - ecutwfc and k-density are taken from the bulk, not converged again for the slab (a later option).
+- `bulk_reference: primitive`: σ(N) drifts linearly with N (measured in the results, not removed).
 
 ## 7. Steps (the user commits each one)
 
@@ -196,6 +219,13 @@ test 0 `Au_111_smoke.yaml` (optional, NC Au, cheap: the machinery, then 2x2 with
 test 1 `Au_111_us.yaml` (ultrasoft Au with the settings of the old slabs of
 `Au_Interface/SLAB_Au_111.ipynb`: σ(N), Δd compared with `slab_layers_vacuum_conv/`); test 2
 `Au_211_us.yaml` (the stepped Au(211), same bulk: a demanding surface).
+Second round (2026-12-16, prove_XSurf/README.md, inputs filled from the newest prove_XBulk runs,
+`XSurf show` ok on all): `Au_111_smoke_v2` (Au_fcc_smoke), `graphite_0001_d3` (graphite_d3_v3),
+`Au_111_us` and `Au_211_us` (Au_fcc_us: a 4.16376, 60 Ry, k 18; 211 stage 2 with
+`bulk_reference: primitive`), `Ni_111_nc` (Ni_fcc_novdw: a 3.52480 from the BM fit of its E(V),
+120 Ry, k 15, noncollinear; `Ni_111_us` not runnable: Ni_fcc_us failed in the cutoff sweep),
+`Si_001` (Si_diamond: a 5.46885, 35 Ry, k 10; the only test of steps 4-5). Main goal: the
+fit criterion of the layers (columns `fit N..` and `spread` of the layer table).
 Then the error-handling phase, as XBulk.
 
 ## 8. Open points for the discussion of step 0

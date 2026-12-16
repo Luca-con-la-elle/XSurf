@@ -40,7 +40,7 @@ def test_slab_relax_input(config):
     # ASE writes every namelist, empty ones too (&CELL, &FCP, &RISM): check the keys
     assert "calculation      = 'relax'" in text
     assert "ion_dynamics     = 'bfgs'" in text and "cell_dynamics" not in text
-    assert "tstress" not in text                       # no pressure for a slab
+    assert "tstress          = .false." in text      # no pressure for a slab (qe_input.DEFAULTS)
     assert "lspinorb         = .true." in text and "starting_magnetization(1) = 0.1" in text
     assert "degauss          = 0.01" in text and "ecutrho          = 320.0" in text
     assert "16 16 1  0 0 0" in text and "nosym" not in text

@@ -9,7 +9,10 @@ per phase folder, slurm.submit) and the walk stops there until the next beat.
 The same files always give the same walk.
 
 The sequence (PLAN.md, section 2):
-  0. scf of the oriented bulk (slab.oriented_bulk): eps_bulk per atom      0_bulk
+  0. scf of the bulk reference: eps_bulk per atom                         0_bulk
+     surface.bulk_reference "oriented" (default): the oriented bulk
+     (slab.oriented_bulk) with the slab's in-plane k-points; "primitive": the
+     primitive cell of "structure" with the user's grid (config.BULK_REFERENCES)
   1. layer sweep: a relax per number of layers, at V_ref = the middle
      of the vacuum sweep (config.Sweep.middle)                              1_layers
   2. vacuum sweep at the chosen N*, each relax from the relaxed (N*, V_ref)  2_vacuum
@@ -126,8 +129,8 @@ class Point:
 @dataclass(frozen=True)
 class Result:
     """What the run found. Made by Replay.walk; written by output.write."""
-    eps_bulk: float                # eV per atom, oriented bulk
-    bulk_pressure: float           # kbar, oriented bulk
+    eps_bulk: float                # eV per atom, bulk reference (surface.bulk_reference)
+    bulk_pressure: float           # kbar, bulk reference
     bulk_grid: tuple
     bulk_nosym: bool
     grid: tuple                    # 1x1 slabs
@@ -150,7 +153,7 @@ class Result:
     super_layers: int | None
     super_vacuum: float | None
     super_passes: int              # passes of step 5 (0: not needed)
-    bulk_magnetization: float | None = None   # absolute magnetization of the oriented bulk
+    bulk_magnetization: float | None = None   # absolute magnetization of the bulk reference
                                    # (Bohr mag. per cell), None if not computed
 
 
@@ -181,11 +184,17 @@ class Replay:
         surface = config.surface
         self.oriented = orient(config.structure, surface.miller)
         self.bulk_atoms = oriented_bulk(self.oriented)
+        primitive = build_atoms(config.structure)
         probe = build_slab(self.oriented, surface.termination, config.layers.start,
                            config.vacuum.middle)
         self.grid, self.grid_super, self.bulk_grid, self.bulk_nosym = kpoint_grids(
-            build_atoms(config.structure).cell.array, config.kpoints, probe.cell.array,
+            primitive.cell.array, config.kpoints, probe.cell.array,
             self.bulk_atoms.cell.array, surface.supercell)
+        if surface.bulk_reference == "primitive":
+            # the user's own calculation (XBulk's cell and grid, already checked
+            # by config.load_config): cheap, but its k-point error does not cancel
+            # with the slabs' (config.BULK_REFERENCES)
+            self.bulk_atoms, self.bulk_grid, self.bulk_nosym = primitive, config.kpoints, False
         self.area = self.oriented.area
         self.calcs = {}            # (layers, vacuum, supercell) -> Calc, first request wins
         self.relaxed = {}          # (layers, vacuum) -> relaxed 1x1 Atoms, in walk order
@@ -299,7 +308,8 @@ class Replay:
     # ------------------------------------------------------------- the calculations
 
     def bulk(self):
-        """Step 0: the oriented bulk. Sets self.eps (eV per atom); returns its
+        """Step 0: the bulk reference (oriented or primitive cell,
+        surface.bulk_reference). Sets self.eps (eV per atom); returns its
         pressure (kbar)."""
         name = calculation_name(self.config, "scf", self.bulk_grid)
         output, = self.group([Calc("0_bulk", name, "scf", self.bulk_atoms, self.bulk_grid,

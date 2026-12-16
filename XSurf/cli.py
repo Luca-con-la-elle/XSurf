@@ -53,9 +53,13 @@ def cmd_show(args, run=subprocess.run):
     one, big, bulk, nosym = kpoint_grids(build_atoms(config.structure).cell.array, config.kpoints,
                                          slab.cell.array, oriented_bulk(oriented).cell.array,
                                          surface.supercell)
+    if surface.bulk_reference == "primitive":
+        reference = f"primitive bulk {list(config.kpoints)} (bulk_reference primitive)"
+    else:
+        reference = f"oriented bulk {list(bulk)}" + (
+            " (nosym: the grid breaks the symmetry of its cell)" if nosym else "")
     print(f"\nk-points from the bulk grid {list(config.kpoints)}: slab 1x1 {list(one)}, "
-          f"oriented bulk {list(bulk)}" + (" (nosym: the grid breaks the symmetry of its cell)"
-                                           if nosym else ""))
+          + reference)
     if surface.supercell != (1, 1):
         print(f"supercell {surface.supercell[0]}x{surface.supercell[1]}: {list(big)}")
     if args.xyz is not None:

@@ -31,6 +31,7 @@ surface:                           # R
   supercell: [1, 1]                # O  [s1, s2]: final rattled relax for reconstructions
   rattle: 0.05                     # O  Angstrom, supercell only
   rattle_layers: 2                 # O  outer layers per face that are rattled
+  bulk_reference: oriented         # O  oriented (k errors cancel, costly) | primitive (your grid, cheap, drift in N)
 
 convergence:                       # R
   layers:
@@ -54,6 +55,7 @@ thresholds:                        # O  pw.x thresholds (defaults shown)
 qe:                                # O  any pw.x setting, by namelist, as it is (defaults shown)
   control:
     disk_io: low
+    tstress: false                 #    slabs only; the oriented bulk always computes it
     tprnfor: true
     nstep: 200
   system:
@@ -71,10 +73,9 @@ qe:                                # O  any pw.x setting, by namelist, as it is 
   ions:
     ion_dynamics: bfgs
 
-max_restarts: 20                   # O  restarts of a calculation stopped by max_seconds (restart_mode = 'restart')
-
 run_dir:                           # O  parent of the run folder; default: folder of this file
 outdir:                            # R  pw.x's files, e.g. $SCRATCH/xsurf; never removed by XSurf
+max_restarts: 20                   # O  restarts of a calculation stopped by max_seconds (restart_mode = 'restart')
 
 # R  the whole job script. The pw.x line must read $XSURF_NAME.pwi and write
 #    $XSURF_NAME.pwo; no --job-name, --chdir, --array, --output, --error.

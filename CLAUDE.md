@@ -34,6 +34,16 @@ its modules copied and adapted (do not import from XBulk, do not change XBulk fr
   XBulk); absolute magnetization of the oriented bulk and final slab(s) and notes in the results
   file (`output.magnetization_lines`); 305 tests, awaiting the user's commit.
 - 2026-12-16: electron_maxstep 500 by default (qe_input.DEFAULTS, template), as XBulk.
+- 2026-12-16: template rewritten entry by entry as XBulk's; `qe.control.tstress: false` shown in
+  the input (forced true for the oriented bulk); `surface.bulk_reference: oriented | primitive`
+  (config.BULK_REFERENCES; primitive = the primitive cell with the user's grid, cheap; the drift of
+  σ per layer from the fit in the results); parser typo fixed; 308 tests, awaiting the user's commit.
+- 2026-12-16: the user keeps the fit criterion and wants it TESTED on the cluster (production slabs
+  ≲ 10 layers); asymmetric faces (odd N of hcp(10-10)), the recentred vacuum and a rattle in Å
+  without strict face symmetry are accepted (PLAN.md section 1). Second round of cluster tests
+  filled from prove_XBulk (TESI/prove_XSurf/README.md): Au_111_smoke_v2, graphite_0001_d3,
+  Au_111_us, Au_211_us (+ stage 2 bulk_reference primitive), Ni_111_nc (bulk Ni_fcc_novdw; Ni_111_us
+  not runnable), Si_001. None run yet on leonardo. The user does commit / push / pull himself.
 - Jobs: 1 GPU, 8 CPUs, `pw.x -nk 1`, 2 hours (the user's practice): restarts do the rest.
 - The global log is ~/.xsurf/xsurf.log ($XSURF_HOME in the tests); job script variable $XSURF_NAME.
 
@@ -44,6 +54,7 @@ its modules copied and adapted (do not import from XBulk, do not change XBulk fr
 - Only outputs: `<run>/<prefix>_results.txt`, the global log `~/.xsurf/xsurf.log` and the run's
   log `<run>/<prefix>.log` (the same lines, written by log.Log.write; user 2026-12-15).
 - SLURM states from `squeue` only (never sacct). No state file, no locks, no mails, no retries yet.
+- `qe` in the input shows every key of XBulk's `qe` (except `cell`): the user wants to touch them.
 - Slab: ASE + spglib, NO pymatgen (user, 2026-12-14); planes counted by XSurf; 2D cell
   Gauss-reduced, γ in 90°-120° (120° for hexagonal nets, the user's convention); symmetric slab,
   every atom free.

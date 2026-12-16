@@ -27,9 +27,12 @@ CALCULATIONS = ("scf", "relax")
 # pw.x settings used when the "qe" section does not give them: XBulk's
 # defaults, with tstress only where a pressure means something.
 # - control: disk_io = 'low'; tprnfor prints the forces; nstep = at most 200
-#   ionic steps of a relax; tstress: True only for the oriented bulk (its
-#   pressure tells whether the lattice parameter is the equilibrium one of these
-#   settings, a note in the results); a slab with vacuum has no pressure.
+#   ionic steps of a relax; tstress: False here, so that the user can see and
+#   change it in the "qe" section as in XBulk, but _settings always sets it True
+#   for the oriented bulk (its pressure tells whether the lattice parameter is
+#   the equilibrium one of these settings, a note in the results); a slab with
+#   vacuum has no meaningful pressure (the vacuum enters the volume), so the
+#   stress of every ionic step would only cost time.
 # - system: smearing for metals (degauss in Ry); no van der Waals correction.
 # - electrons: Davidson, at most 500 scf iterations (a cap, not a cost: an scf
 #   stops when it converges; 500 as XBulk, user 2026-12-16, after
@@ -37,8 +40,8 @@ CALCULATIONS = ("scf", "relax")
 #   mixing (good for slabs: it damps the charge sloshing across the vacuum), beta 0.33.
 # - ions: BFGS for the atoms; written only in the relaxes.
 DEFAULTS = {
-    "control": {"restart_mode": "from_scratch", "disk_io": "low", "tprnfor": True,
-                "nstep": 200},
+    "control": {"restart_mode": "from_scratch", "disk_io": "low", "tstress": False,
+                "tprnfor": True, "nstep": 200},
     "system": {"occupations": "smearing", "smearing": "gauss", "degauss": 0.02},
     "electrons": {"diagonalization": "david", "electron_maxstep": 500,
                   "mixing_mode": "local-TF", "mixing_beta": 0.33},
@@ -66,7 +69,8 @@ def calculation_name(config, calculation, kpoints, layers=None, vacuum=None, sup
     (workflow.Replay.calc, workflow.Replay.bulk). It contains what changes from one calculation to the next
     in a run:
       slab:  <prefix>_<hkl>_t<termination>_N_<layers>_vac_<vacuum>_<s1>x<s2>_k_<grid>_relax
-      bulk:  <prefix>_<hkl>_bulk_k_<grid>
+      bulk:  <prefix>_<hkl>_bulk_k_<grid>             (surface.bulk_reference oriented)
+             <prefix>_<hkl>_bulk_primitive_k_<grid>   (surface.bulk_reference primitive)
     e.g. "Au_111_t0_N_7_vac_12_1x1_k_16_16_1_relax". Vacuum in Angstrom,
     without useless decimals. ecutwfc, positions, spin and "qe" are the same for
     the whole run (a new input needs a new prefix)."""
@@ -76,7 +80,8 @@ def calculation_name(config, calculation, kpoints, layers=None, vacuum=None, sup
     grid = "_".join(str(n) for n in kpoints)
     start = f"{config.prefix}_{miller_text(surface.miller)}"
     if layers is None:
-        return f"{start}_bulk_k_{grid}"
+        kind = "_primitive" if surface.bulk_reference == "primitive" else ""
+        return f"{start}_bulk{kind}_k_{grid}"
     s1, s2 = supercell
     return (f"{start}_t{surface.termination}_N_{layers}_vac_{vacuum:g}_{s1}x{s2}_k_{grid}"
             f"_{calculation}")

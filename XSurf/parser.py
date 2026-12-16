@@ -1,6 +1,6 @@
 """Read the text output of pw.x (.pwo): results, and whether the run went well.
 
-Copied from XSurf (parser.py, 2026-12-15) for XSurf's two kinds of calculation
+Copied from XBulk (parser.py, 2026-12-15) for XSurf's two kinds of calculation
 (scf of the oriented bulk, relax of a slab): without the vc-relax cell and
 guess_calculation, with the FIRST energy (for the relaxation energy), and the
 pressure required only for the scf (a slab with vacuum has no pressure: XSurf

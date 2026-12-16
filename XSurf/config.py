@@ -85,6 +85,19 @@ DEFAULT_SIGMA_TOL = 3.0        # meV/A^2 on sigma (user, 2026-12-15: few layers;
 DEFAULT_MAX_EXTRA = 10         # points that may be added to a sweep, as XBulk
 DEFAULT_RATTLE = 0.05          # Angstrom, largest random displacement in the supercell
 DEFAULT_RATTLE_LAYERS = 2      # outer layers per face that are rattled (at most N // 2)
+
+# Values of surface.bulk_reference: the cell of the scf that gives eps_bulk, the
+# energy per atom of the surface energy (workflow.Replay.__init__, user 2026-12-16):
+# - "oriented": the bulk in the slab's own cell (u, v, w) with the slab's in-plane
+#   k-points: their k-point errors cancel in sigma (docs/surface_energy.md,
+#   section 2); expensive on high-index faces (a long w, nosym when the grid
+#   breaks the symmetry of the cell: Au(211) 9x22x74 points without symmetry);
+# - "primitive": the primitive cell of "structure" with the user's bulk grid
+#   (cheap: XBulk's calculation); the k-point errors do not cancel, sigma(N)
+#   drifts linearly with N by N_atoms (eps_prim - eps_oriented) / (2 A),
+#   estimated in the results from the slope of the fit (output.text).
+BULK_REFERENCES = ("oriented", "primitive")
+DEFAULT_BULK_REFERENCE = "oriented"
 DEFAULT_MAX_RESTARTS = 20      # restarts of a calculation stopped by max_seconds (the user's true_restart.sh)
 
 
@@ -119,6 +132,7 @@ class Surface:
     supercell: tuple               # (s1, s2): (1, 1) = the primitive 1x1 cell
     rattle: float                  # Angstrom, supercell only
     rattle_layers: int             # outer layers per face that are rattled
+    bulk_reference: str = DEFAULT_BULK_REFERENCE   # one of BULK_REFERENCES (workflow.Replay)
 
 
 @dataclass(frozen=True)
@@ -285,15 +299,20 @@ def miller_indices(values):
 
 
 def _surface(data):
-    """The "surface" section -> Surface. Only miller is required."""
+    """The "surface" section -> Surface. Only miller is required;
+    bulk_reference must be one of BULK_REFERENCES (a known value, as spin)."""
     data = _given(data)
     _need(data, ("miller",), "surface")
     supercell = tuple(int(s) for s in data.get("supercell", (1, 1)))
+    reference = str(data.get("bulk_reference", DEFAULT_BULK_REFERENCE))
+    if reference not in BULK_REFERENCES:
+        raise ConfigError(f"surface.bulk_reference: choose one of {', '.join(BULK_REFERENCES)}")
     return Surface(miller=miller_indices(data["miller"]),
                    termination=int(data.get("termination", 0)),
                    supercell=supercell,
                    rattle=float(data.get("rattle", DEFAULT_RATTLE)),
-                   rattle_layers=int(data.get("rattle_layers", DEFAULT_RATTLE_LAYERS)))
+                   rattle_layers=int(data.get("rattle_layers", DEFAULT_RATTLE_LAYERS)),
+                   bulk_reference=reference)
 
 
 def _sweep(data, where, kind):
@@ -324,7 +343,8 @@ def load_config(path):
     the bulk k-point grid respects the lattice symmetry. Relative folders start
     from the folder of the YAML. Optional entries get their default: prefix
     (file name), starting_magnetization ({}), surface.termination (0),
-    supercell ([1, 1]), rattle, rattle_layers, sigma_meV_A2 (3), max_extra,
+    supercell ([1, 1]), rattle, rattle_layers, bulk_reference (oriented),
+    sigma_meV_A2 (3), max_extra,
     max_restarts (20), thresholds (THRESHOLDS), qe ({}), run_dir (the
     YAML's folder). Used by cli.py and daemon.beat.
     """

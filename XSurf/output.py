@@ -18,7 +18,8 @@ before "DONE" in the log), as in XBulk. Plain text, for a person to read:
   7. the supercell, if any: its surface energy against the 1x1 one
      (reconstruction?), its structure and relaxation;
   8. the parameters: k-point grids, ecutwfc, dual with the UPF note,
-     tolerance, thresholds, the energy and pressure of the oriented bulk.
+     tolerance, thresholds, the energy and pressure of the bulk reference
+     (oriented or primitive cell, surface.bulk_reference; bulk_label).
 
 The UPF files are read here and only here, for the note on dual (as XBulk).
 """
@@ -116,6 +117,14 @@ def _relaxation(add, result):
 VANISHED_MOMENT = 0.05
 
 
+def bulk_label(config):
+    """The name of the bulk reference in the results (surface.bulk_reference,
+    config.BULK_REFERENCES). Used by text."""
+    if config.surface.bulk_reference == "primitive":
+        return "primitive bulk"
+    return "oriented bulk"
+
+
 def magnetization_lines(spin, starting_magnetization, moments):
     """The lines on the magnetization for the results file, with the rule of
     PLAN.md (user, 2026-12-15; XBulk's output.magnetization_lines for many
@@ -171,7 +180,7 @@ def text(config, result):
     add(f"surface {tuple(surface.miller)} of the bulk {bulk};  spin: {config.spin}")
     add("pseudopotentials: " + ", ".join(f"{e} {config.pseudos[e]}" for e in config.elements)
         + f"  (folder {config.pseudo_dir})")
-    moments = [("oriented bulk", result.bulk_magnetization),
+    moments = [(bulk_label(config), result.bulk_magnetization),
                (f"slab {final.layers} layers {final.vacuum:g} A", final.magnetization)]
     if result.super_final is not None:
         s1, s2 = surface.supercell
@@ -208,8 +217,11 @@ def text(config, result):
         add(f"  fit - direct: {difference:+.3f} meV/A^2   tolerance {tol:g}   "
             f"{_check(difference, tol)}")
         slope = (fit.eps - result.eps_bulk) * 1000
-        add(f"  slope - eps_bulk: {slope:+.3f} meV/atom   (large: slab and oriented bulk "
-            "are not consistent, sigma drifts with N)")
+        # sigma(N) = (E - N_at eps_bulk) / 2A drifts by N_at (eps_fit - eps_bulk) / 2A:
+        # per layer, layer_atoms of them (docs/surface_energy.md, section 2)
+        drift = layer_atoms * slope / (2 * area)
+        add(f"  slope - eps_bulk: {slope:+.3f} meV/atom -> sigma drifts by {drift:+.3f} "
+            f"meV/A^2 per layer   (large: slabs and {bulk_label(config)} are not consistent)")
 
     # 4. the layer sweep
     points = result.layer_points
@@ -287,13 +299,16 @@ def text(config, result):
     add(f"k-points: bulk {' '.join(map(str, config.kpoints))} -> slab 1x1 {grid}"
         + (f", supercell {' '.join(map(str, result.grid_super))}"
            if result.super_final is not None else "")
-        + f", oriented bulk {' '.join(map(str, result.bulk_grid))}"
+        + f", {bulk_label(config)} {' '.join(map(str, result.bulk_grid))}"
         + (" (nosym)" if result.bulk_nosym else "") + ";  no shift")
     add("  slab spacings: " + ", ".join(f"{s:.4f}" for s in
                                         spacings(final.relaxed.cell.array, result.grid)[:2])
         + " 1/A")
-    add(f"oriented bulk: eps = {result.eps_bulk:.6f} eV/atom, P = {result.bulk_pressure:.2f} kbar"
+    add(f"{bulk_label(config)}: eps = {result.eps_bulk:.6f} eV/atom, P = {result.bulk_pressure:.2f} kbar"
         "   (~0 if a is the equilibrium of these settings)")
+    if config.surface.bulk_reference == "primitive":
+        add("  note: eps_bulk from the primitive cell with your grid (bulk_reference primitive): "
+            "its k-point error does not cancel with the slabs'; the drift per layer is above")
     add(f"tolerance: {tol:g} meV/A^2 on sigma (layers: direct and fit; vacuum: direct);  "
         f"max_extra = {config.max_extra}")
     add("pw.x thresholds: " + "; ".join(

@@ -5,7 +5,8 @@ bulk converged with XBulk and the Miller indices of a surface it
 
 1. builds the slab: the primitive 1x1 surface cell, its atomic planes and their stacking,
    and checks the result against the bulk;
-2. computes the bulk in the slab's own cell (the reference energy of the surface energy);
+2. computes the bulk reference energy of the surface energy: by default the bulk in the slab's
+   own cell, or, to save time, in the primitive cell (`surface.bulk_reference`);
 3. converges the **number of layers**, then the **vacuum**, every point a relax with all atoms
    free, on the surface energy σ;
 4. checks again the layers at the chosen vacuum;
@@ -55,7 +56,7 @@ cp input_short.yaml Au_111.yaml        # the same entries, one-line comments
 | `structure` | the **bulk**, exactly as in XBulk: paste XBulk's lattice parameters (they must be the equilibrium ones of these settings) |
 | `pseudo_dir`, `pseudos`, `dual`, `spin`, `starting_magnetization` | as in XBulk; magnetization: **in doubt, start magnetic** (every value 0 means that a magnetic state can never appear; the results file tells you when the moment vanished) |
 | `ecutwfc`, `kpoints` | the values converged on the bulk (the grid of the primitive cell) |
-| `surface` | `miller` on the conventional cell (`[1,1,1]`, hexagonal also `[0,0,0,1]`); `termination`; `supercell` (`[2,2]` to look for reconstructions); `rattle`, `rattle_layers` |
+| `surface` | `miller` on the conventional cell (`[1,1,1]`, hexagonal also `[0,0,0,1]`); `termination`; `supercell` (`[2,2]` to look for reconstructions); `rattle`, `rattle_layers`; `bulk_reference` (`oriented`, or `primitive` to save time on difficult faces) |
 | `convergence` | the layer and vacuum sweeps (start, step, nstep), `sigma_meV_A2` (default 3), `max_extra` |
 | `thresholds`, `qe` | pw.x settings, already at XSurf's defaults |
 | `outdir`, `cluster` | as in XBulk (`$XSURF_NAME` in the job script) |
@@ -100,11 +101,35 @@ Choose `termination` here when there is more than one (compounds, hcp(10-10), ..
   number of layers, each relax starting from the relaxed slab; then the most converged number
   of layers is computed at the chosen vacuum: if it disagrees, the layers are swept again
   there (and the vacuum after them).
-- The bulk reference is computed in the slab's own cell with the same in-plane k-points, so
-  their errors cancel in σ.
+- The bulk reference: see below.
 - With a supercell, the 1x1 grid is rounded so that the supercell samples exactly the same
   k-points: without a reconstruction it gives the same σ. A lower σ (by more than the
   tolerance) is a reconstruction, and the layers and vacuum are checked again in the supercell.
+
+### The bulk reference (`surface.bulk_reference`)
+
+σ = (E_slab − N_atoms ε_bulk) / 2A needs the energy per atom of the bulk, ε_bulk (step 0,
+folder `0_bulk`). Two choices:
+
+| `bulk_reference` | the scf | pro | con |
+|---|---|---|---|
+| `oriented` (default) | the bulk in the slab's own cell (u, v, w), with the slab's in-plane k-points | the k-point errors of slab and bulk **cancel** in σ | expensive on high-index faces: a long w needs many k-points along it, and without symmetry (`nosym`) when that grid breaks the symmetry of the cell (Au(211) with the fcc grid 18: 6×15×51 k-points) |
+| `primitive` | the primitive cell of `structure` with your `kpoints`: XBulk's own calculation | cheap (minutes) | the errors no longer cancel: σ(N) drifts linearly with N by N_atoms Δε / 2A |
+
+With a grid converged by XBulk within 1 meV/atom (Δε ≲ 1 meV/atom) the drift is ~0.07 meV/Å²
+per layer on Au(111) and ~0.02 on Au(211), well below the default tolerance. It is not left to
+the estimate: the slope of the fit is the ε that the slabs contain, so the results file writes,
+for both references,
+
+```
+slope - eps_bulk: +0.400 meV/atom -> sigma drifts by +0.027 meV/A^2 per layer
+```
+
+`XSurf show` prints the grid of the chosen reference. The two calculations have different names
+(`..._bulk_k_<grid>` / `..._bulk_primitive_k_<grid>`) and the slabs do not depend on the
+reference: changing it and running `XSurf run` again with the **same prefix** computes only
+the new reference and writes the results again with it. To compare the two, keep a copy of
+the first results file. Details: [docs/surface_energy.md](docs/surface_energy.md), section 2.
 
 ## 3. The job script (`cluster`)
 
@@ -144,12 +169,13 @@ where it is (give more `--time`, or a larger `max_restarts`).
 ## 5. What you get
 
 - **the results**: `<run_dir>/<prefix>/<prefix>_results.txt`:
-  - the magnetization of the oriented bulk and of the final slab, with a NOTE when it
+  - the magnetization of the bulk reference and of the final slab, with a NOTE when it
     vanished everywhere (a non-magnetic start gives the same result, faster) or when the
     surface is magnetic and the bulk is not;
   - the slab: cell, stacking, termination, layer, symmetry of the faces;
   - σ at the converged slab in meV/Å², J/m² and meV per surface atom; the fit
-    (Fiorentini–Methfessel) through the converged slabs compared with it;
+    (Fiorentini–Methfessel) through the converged slabs compared with it, and its slope
+    against ε_bulk with the drift of σ per layer that it means (the bulk reference above);
   - the layer sweep: σ, Boettger's σ, the fit from N to the last slab and the spread of the
     growing fits from N (the second half of the rule), the relaxation energy (relaxes from the ideal slab), Δd12
     and Δd23 per number of layers; the vacuum sweep; the recheck;
@@ -157,8 +183,8 @@ where it is (give more `--time`, or a larger `max_restarts`).
     its relaxation plane by plane (displacement from the bulk position, Δd_ij %, rumpling,
     lateral displacement, top/bottom asymmetry);
   - the supercell (if asked): its σ against the 1x1 one, RECONSTRUCTION or not, its structure;
-  - k-point grids, ecutwfc / ecutrho / dual with what the UPF files suggest, the oriented bulk
-    (energy, pressure), tolerance, thresholds.
+  - k-point grids, ecutwfc / ecutrho / dual with what the UPF files suggest, the bulk
+    reference (oriented or primitive: energy, pressure), tolerance, thresholds.
 - **the logs**: `~/.xsurf/xsurf.log`, one line per event of every run, as XBulk's; and the
   same lines of this run only in `<run_dir>/<prefix>/<prefix>.log`, next to its calculations.
 
@@ -166,7 +192,7 @@ The run folder `<run_dir>/<prefix>/`:
 
 ```
 job.sh
-0_bulk/                          the oriented bulk (scf)
+0_bulk/                          the bulk reference (scf): oriented or primitive cell
 1_layers/  2_vacuum/             the two sweeps
 3_check_p1/  3_vacuum_p1/ ...    the recheck (and the sweeps done again, if needed)
 4_super/  5_super_check_p1/      the supercell and its checks
