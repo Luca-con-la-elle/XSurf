@@ -33,9 +33,8 @@
 #   3. recheck         (most layers, chosen vacuum) against (chosen layers,
 #                      chosen vacuum); lost -> the layer sweep again at the chosen
 #                      vacuum, then the vacuum sweep again   3_check_p<n>/, 3_vacuum_p<n>/
-#   4. supercell       (only if asked) the converged slab NxM, rattled, relaxed  4_super/
-#   5. supercell check (only if its surface energy is lower: a reconstruction)
-#                      more layers and more vacuum in the NxM     5_super_check_p<n>/
+#   4. supercell       (only if asked) the converged slab NxM, rattled, relaxed:
+#                      a reconstruction or not (detection only)      4_super/
 #   A slab (layers, vacuum, supercell) is computed once: a later phase that needs
 #   it uses the one already there.
 #   Output: <run_dir>/<prefix>/<prefix>_results.txt; every event in ~/.xsurf/xsurf.log
@@ -311,10 +310,14 @@ surface:
   # Syntax:   supercell: [s1, s2]           s1 along u, s2 along v
   # [1, 1]: only the primitive 1x1 cell (steps 0-3). [s1, s2], e.g. [2, 2]: at
   # the end the converged slab (N*, V*) is relaxed again in the s1 x s2 cell,
-  # with its outer layers rattled, to look for reconstructions (step 4). Its
-  # sigma against the 1x1 one:
-  #   lower by more than sigma_meV_A2   a RECONSTRUCTION: more layers and more
-  #                                     vacuum are checked in the NxM (step 5);
+  # with its outer layers rattled, to look for reconstructions (step 4,
+  # DETECTION only). If the two faces of the N* slab are not images of each
+  # other through an involution (e.g. hcp(10-10) with N* odd), the first N > N*
+  # whose faces are is used: the rattle must study ONE face, not the average of
+  # two. Its sigma against the 1x1 one at the same layers:
+  #   lower by more than sigma_meV_A2   a RECONSTRUCTION, reported; its own
+  #                                     convergence in layers and vacuum is NOT
+  #                                     checked (a separate study);
   #   within the tolerance              no reconstruction (the same k-points:
   #                                     the same system);
   #   higher                            a WARNING in the results (it should not
@@ -341,9 +344,11 @@ surface:
   # ---------------------------------------------------------------------------
   # Syntax:   rattle_layers: <integer >= 1>    supercell only
   # The outer layers of EACH face that are rattled (at most half of the layers,
-  # at least 1). The two faces get the same displacements, mapped through the
-  # symmetry that exchanges them (slab.rattle), so they stay equivalent and
-  # sigma is still the sigma of one face. The inner layers keep the bulk
+  # at least 1). The two faces get the same displacements, mapped through an
+  # INVOLUTION that exchanges them (S^2 = 1: inversion, mirror, 2-fold axis in
+  # the plane; slab.face_involution), so they stay images of each other during
+  # the relax, nothing else is imposed on a face, and sigma is the sigma of ONE
+  # face. The inner layers keep the bulk
   # positions of the 1x1 relax.
   rattle_layers: 2
 
@@ -513,6 +518,9 @@ qe:
     mixing_beta: 0.33            # lower (0.1-0.2) if an scf oscillates
   ions:
     ion_dynamics: bfgs           # bfgs | damp
+    upscale: 1                   # conv_thr kept for the whole relax (pw.x's default 100
+                                 # lowers it near the minimum, down to conv_thr / 100:
+                                 # below the scf noise floor of some slabs)
 
 
 # #############################################################################

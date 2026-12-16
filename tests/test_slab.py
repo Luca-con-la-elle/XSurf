@@ -10,7 +10,8 @@ import numpy as np
 import pytest
 
 from XSurf.config import ConfigError, Structure
-from XSurf.slab import (build_slab, canonical_basis, check_slab, face_exchange, find_stacking,
+from XSurf.slab import (face_involution, symmetric_layers,
+                        build_slab, canonical_basis, check_slab, face_exchange, find_stacking,
                         gauss_reduce, kpoint_grids, lattice_basis, layer_planes, orient,
                         oriented_bulk, primitive_miller, rattle, report, terminations)
 from XSurf.structure import build_atoms
@@ -26,6 +27,7 @@ AU = make("fcc", {"a": A_FCC}, ("Au", 0, 0, 0))
 FE = make("bcc", {"a": A_BCC}, ("Fe", 0, 0, 0))
 RU = make("hex", {"a": A_HCP, "c": C_HCP}, ("Ru", 1 / 3, 2 / 3, .25), ("Ru", 2 / 3, 1 / 3, .75))
 NACL = make("fcc", {"a": A_NACL}, ("Na", 0, 0, 0), ("Cl", .5, .5, .5))
+SI = make("fcc", {"a": 5.46885}, ("Si", 0, 0, 0), ("Si", .25, .25, .25))
 
 # docs/slab_generation.md, section 8: (structure, hkl, |u|, |v|, angle, plane spacing,
 # stacking letters, number of kinds of plane)
@@ -190,9 +192,9 @@ def test_supercell():
     (AU, (1, 1, 1), 3, (2, 2))])
 def test_symmetric_rattle(structure, hkl, layers, supercell):
     slab = build_slab(orient(structure, hkl), 0, layers, 10.0, supercell)
-    moved, symmetric = rattle(slab, 0.05, 2)
-    again, _ = rattle(slab, 0.05, 2)
-    assert symmetric and face_exchange(moved) is not None
+    moved = rattle(slab, 0.05, 2)
+    again = rattle(slab, 0.05, 2)
+    assert face_involution(moved) is not None
     assert np.array_equal(moved.positions, again.positions)
     shift = np.linalg.norm(moved.positions - slab.positions, axis=1)
     assert shift.max() <= 0.05 + 1e-12 and shift.max() > 0.01
@@ -226,3 +228,41 @@ def test_report_text():
     oriented = orient(AU, (1, 1, 1))
     text = report(oriented, build_slab(oriented, 0, 3, 10.0))
     assert "stacking: A B C" in text and "FAILED" not in text and "Faces equivalent" in text
+
+
+# The rattle studies ONE face (2026-12-16, prove_XSurf/Si_001): it is symmetrized
+# with an involution S (S^2 = 1), so every top atom is paired with one bottom atom
+# and nothing is imposed inside a face. On Si(001) 2x2 the first operation of
+# spglib was, for N odd, a 90-degree rotoinversion (S^2 = C2 about z): no dimers
+# for N = 1 mod 4, flat dimers for N = 3 mod 4.
+@pytest.mark.parametrize("layers", range(8, 16))
+def test_rattle_of_si001_studies_one_face(layers):
+    slab = build_slab(orient(SI, (0, 0, 1)), 0, layers, 8.0, (2, 2))
+    r, t = face_involution(slab)
+    assert np.allclose(r @ r, np.eye(3)) and r[2, 2] == pytest.approx(-1.0)
+    moved = rattle(slab, 0.05, 2)
+    d = moved.positions - slab.positions
+    tags = slab.get_tags()
+    top, bottom = tags == tags.max(), tags == 1
+    # every top atom moves sideways too (no in-plane component projected away),
+    # and its partner on the bottom face moves by R d
+    assert np.linalg.norm(d[top, :2], axis=1).min() > 1e-3
+    assert sorted(np.round(np.linalg.norm(d[top], axis=1), 10)) == \
+        sorted(np.round(np.linalg.norm(d[bottom], axis=1), 10))
+    # the same rattle of the top face for every N (the same seed, the same order)
+    first = rattle(build_slab(orient(SI, (0, 0, 1)), 0, 8, 8.0, (2, 2)), 0.05, 2)
+    first_d = first.positions - build_slab(orient(SI, (0, 0, 1)), 0, 8, 8.0, (2, 2)).positions
+    assert np.allclose(np.sort(d[top], axis=0), np.sort(first_d[first.get_tags() == 8], axis=0))
+
+
+def test_no_involution_no_rattle():
+    """hcp(10-10) with an odd number of layers: the two faces are different
+    surfaces; symmetric_layers moves to the next even N."""
+    oriented = orient(RU, (1, 0, 0))
+    odd = build_slab(oriented, 0, 5, 10.0, (2, 2))
+    assert face_exchange(odd) is None and face_involution(odd) is None
+    with pytest.raises(ValueError, match="involution"):
+        rattle(odd, 0.05, 2)
+    assert symmetric_layers(oriented, 0, 5, (2, 2)) == 6
+    assert symmetric_layers(orient(AU, (1, 1, 1)), 0, 5, (2, 2)) == 5
+    assert symmetric_layers(orient(NACL, (1, 1, 1)), 0, 3, (2, 2)) is None

@@ -40,6 +40,7 @@ def test_slab_relax_input(config):
     # ASE writes every namelist, empty ones too (&CELL, &FCP, &RISM): check the keys
     assert "calculation      = 'relax'" in text
     assert "ion_dynamics     = 'bfgs'" in text and "cell_dynamics" not in text
+    assert "upscale          = 1\n" in text            # the user's conv_thr all along
     assert "tstress          = .false." in text      # no pressure for a slab (qe_input.DEFAULTS)
     assert "lspinorb         = .true." in text and "starting_magnetization(1) = 0.1" in text
     assert "degauss          = 0.01" in text and "ecutrho          = 320.0" in text
@@ -54,5 +55,5 @@ def test_oriented_bulk_input(config):
                                      slab.cell.array, bulk.cell.array)
     text = pw_input(config, bulk, grid, "scf", "Au_bulk", nosym=nosym)
     assert "calculation      = 'scf'" in text and "tstress          = .true." in text
-    assert "ion_dynamics" not in text and "etot_conv_thr" not in text
+    assert "ion_dynamics" not in text and "etot_conv_thr" not in text and "upscale" not in text
     assert nosym and "nosym            = .true." in text      # fcc(100): (u, v, w) is cubic

@@ -15,8 +15,10 @@ before "DONE" in the log), as in XBulk. Plain text, for a person to read:
   5. the vacuum sweep; the recheck;
   6. the final slab, ready for pw.x (CELL_PARAMETERS, ATOMIC_POSITIONS in
      Angstrom), and its relaxation plane by plane (docs/surface_energy.md, section 8);
-  7. the supercell, if any: its surface energy against the 1x1 one
-     (reconstruction?), its structure and relaxation;
+  7. the supercell, if any (step 4, detection only): its surface energy
+     against the 1x1 one at the same layers (reconstruction?), the space
+     groups of the ideal and the relaxed supercell, its structure and
+     relaxation; the convergence of a reconstruction is not verified;
   8. the parameters: k-point grids, ecutwfc, dual with the UPF note,
      tolerance, thresholds, the energy and pressure of the bulk reference
      (oriented or primitive cell, surface.bulk_reference; bulk_label).
@@ -28,9 +30,10 @@ import re
 import time
 
 import numpy as np
+import spglib
 
 from .kpoints import spacings
-from .slab import build_slab, face_exchange, orient, repeat
+from .slab import build_slab, face_exchange, orient, repeat, terminations
 from .convergence import deviation
 from .surface import EV_PER_A2_IN_J_PER_M2, boettger, relaxation, tail_fits
 
@@ -86,6 +89,23 @@ def ideal_slab(config, oriented, point):
     surface.relaxation. Used by text."""
     slab = build_slab(oriented, config.surface.termination, point.layers, point.vacuum)
     return slab if point.supercell == (1, 1) else repeat(slab, point.supercell)
+
+
+# Tolerance (Angstrom) of the space groups of the supercell (space_group): the
+# relaxed positions carry the noise of the relax.
+SYMPREC = 0.01
+
+
+def space_group(atoms):
+    """The space group of a slab, e.g. "Pmmm (47)" (spglib, SYMPREC), or "?"
+    if spglib cannot tell. Used by text (step 4: ideal against relaxed supercell:
+    a reconstruction lowers or changes the symmetry)."""
+    try:
+        name = spglib.get_spacegroup((atoms.cell.array, atoms.get_scaled_positions(),
+                                      atoms.numbers), symprec=SYMPREC)
+    except Exception:                       # noqa: BLE001 - only a label
+        return "?"
+    return name or "?"
 
 
 def _structure(add, atoms):
@@ -202,6 +222,12 @@ def text(config, result):
     if face_exchange(ideal) is None:
         add("NOTE: the two faces are NOT equivalent: sigma is the average of two different "
             "faces; if the slab is polar, add a dipole correction (qe.system: tefield, dipfield)")
+    groups = terminations(oriented)
+    if len(groups) > 1:
+        add(f"NOTE: {surface.miller} has {len(groups)} inequivalent terminations "
+            f"({'; '.join(str(g) for g in groups)}): this run studied termination "
+            f"{surface.termination}; sigma and reconstruction of the others need their own runs "
+            "(surface.termination, a new prefix)")
 
     # 3. the result
     add("\n== Surface energy ==")
@@ -271,19 +297,26 @@ def text(config, result):
     add("relaxation (against the bulk positions):")
     _relaxation(add, relaxation(ideal, final.relaxed))
 
-    # 7. the supercell
+    # 7. the supercell (step 4: detection only, workflow.Replay.walk)
+    s1, s2 = surface.supercell
     if result.super_final is not None:
-        sp = result.super_final
-        s1, s2 = sp.supercell
-        add(f"\n== Supercell {s1}x{s2} (outer layers rattled by {surface.rattle:g} A, "
-            f"{surface.rattle_layers} per face) ==")
-        add(f"at {sp.layers} layers, {sp.vacuum:g} A: sigma = {_sigma(sp.sigma)}   "
-            f"({sp.per_atom:.2f} meV per surface atom)")
+        sp, ref = result.super_final, result.super_reference
+        add(f"\n== Supercell {s1}x{s2}: is there a reconstruction? (outer layers rattled by "
+            f"{surface.rattle:g} A, {surface.rattle_layers} per face, the two faces images of "
+            "each other) ==")
+        if sp.layers != result.layers:
+            add(f"at {sp.layers} layers, not {result.layers}: the first number of layers >= N* "
+                "whose two faces are images through an involution (one face studied, not an "
+                "average)")
+        add(f"1x1 at {ref.layers} layers, {ref.vacuum:g} A: sigma = {_sigma(ref.sigma)}")
+        add(f"{s1}x{s2}: sigma = {_sigma(sp.sigma)}   ({sp.per_atom:.2f} meV per surface atom)")
         add(f"supercell - 1x1: {result.super_delta:+.3f} meV/A^2   tolerance {tol:g}")
+        ideal_super = ideal_slab(config, oriented, sp)
+        add(f"space group (spglib, {SYMPREC:g} A): ideal {space_group(ideal_super)}, "
+            f"relaxed {space_group(sp.relaxed)}")
         if result.reconstruction:
-            add(f"RECONSTRUCTION: the {s1}x{s2} surface is lower; convergence checked in the "
-                f"supercell ({result.super_passes} pass(es)): {result.super_layers} layers, "
-                f"{result.super_vacuum:g} A")
+            add(f"RECONSTRUCTION: the {s1}x{s2} surface is lower. Its convergence in layers and "
+                "vacuum is NOT verified (a separate study); one rattle: a lower minimum may exist")
         elif result.super_delta > tol:
             add("NOTE: the supercell is HIGHER than the 1x1 slab: the rattled relax did not go "
                 "back to the 1x1 minimum (look at its relax)")
@@ -291,7 +324,11 @@ def text(config, result):
             add("no reconstruction found (same surface energy as the 1x1 slab)")
         _structure(add, sp.relaxed)
         add("relaxation (against the bulk positions):")
-        _relaxation(add, relaxation(ideal_slab(config, oriented, sp), sp.relaxed))
+        _relaxation(add, relaxation(ideal_super, sp.relaxed))
+    elif (s1, s2) != (1, 1):
+        add(f"\n== Supercell {s1}x{s2} ==")
+        add("not computed: no slab from N* on has two faces that are images through an "
+            "involution, so a rattle would study two different faces at once")
 
     # 8. the parameters
     add("\n== Parameters ==")

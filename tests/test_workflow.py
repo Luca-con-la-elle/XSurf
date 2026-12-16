@@ -118,16 +118,17 @@ def test_supercell_without_reconstruction(make_config, cluster):
     assert status == "done"
     assert result.grid == (8, 8, 1) and result.grid_super == (4, 4, 1)
     assert result.super_delta == pytest.approx(0.0, abs=1e-3)
-    assert not result.reconstruction and result.super_passes == 0
+    assert not result.reconstruction and result.super_layers == result.layers
+    assert result.super_reference is result.final
     assert len(result.super_final.relaxed) == 4 * result.final.n_atoms
-    # rattled outer layers: the start is not the 1x1 repeated
-    assert "5_super_check_p1" not in phases(config)
+    assert list(phases(config))[-1] == "4_super"
 
 
-def test_supercell_reconstruction(make_config, cluster):
-    """In the 2x2 the surface reconstructs (15 meV per surface atom lower), and
-    the reconstruction needs 9 layers: the recheck in the supercell finds
-    (9, V*) 10 meV lower than (6, V*), and the layers are swept again there."""
+def test_supercell_reconstruction_is_only_detected(make_config, cluster):
+    """In the 2x2 the surface reconstructs (15 meV per surface atom lower):
+    detected at (N*, V*) and reported; no convergence in the supercell
+    (user, 2026-12-16: a separate study), so even a reconstruction that would
+    need more layers ends the run at step 4."""
     def offset(layers, vacuum, supercell):
         extra = (-15.0 - (10.0 if layers >= 9 else 0.0)) if supercell > 1 else 0.0
         return basic(layers, vacuum, supercell) + extra
@@ -135,9 +136,9 @@ def test_supercell_reconstruction(make_config, cluster):
     status, result, _ = run_to_end(config, cluster, Model(offset=offset))
     assert status == "done"
     assert result.reconstruction and result.super_delta == pytest.approx(-15.0 / AREA_111, abs=1e-3)
-    assert (result.super_layers, result.super_vacuum) == (9, 10.0)
-    assert result.super_passes == 2
-    assert result.super_final.per_atom == pytest.approx(350 - 25.0, abs=1e-3)
+    assert result.super_layers == result.layers
+    supercells = [name for name in phases(config)["4_super"] if "_2x2_" in name]
+    assert len(supercells) == 1 and not any(name.startswith("5_") for name in phases(config))
 
 
 def test_failure_and_restart(make_config, cluster):
@@ -153,6 +154,24 @@ def test_failure_and_restart(make_config, cluster):
     assert status == "done" and result.layers == 6
     events = Counter(event.split()[0] for _, _, _, event in Log().entries)
     assert events["FAILED"] == 2                        # the calculation and the run
+
+
+def test_lost_task_says_what_slurm_said(make_config, cluster):
+    """A task that left no .pwo: the FAILED line names SLURM's output and the
+    line of it that says why (slurm.task_report; 2026-12-16)."""
+    config = make_config()
+    model = Model(offset=basic)
+
+    def lost(folder):
+        if "_N_4_" not in folder.name:
+            return "ok"
+        job_task = next(k for k, f in cluster.tasks.items() if f == folder)
+        (folder.parent / f"slurm-{job_task}.out").write_text(
+            "Loading quantum-espresso\nslurmstepd: error: Detected 1 oom_kill event\n")
+        return "lost"
+    status, why, _ = run_to_end(config, cluster, model, kind=lost)
+    assert status == "failed" and "no output (see 1_layers/slurm-" in why
+    assert why.endswith("; slurm: slurmstepd: error: Detected 1 oom_kill event")
 
 
 def test_sweep_that_never_converges(make_config, cluster):
@@ -279,3 +298,33 @@ def test_primitive_bulk_reference(make_config, cluster):
     # the fcc primitive cell: one atom, the vectors (a/2)(0, 1, 1) and permutations
     assert "nat              = 1" in text and "2.04000000" in text
     assert "nosym" not in text and "tstress          = .true." in text
+
+
+def test_supercell_at_the_first_symmetric_slab(make_config, cluster, monkeypatch):
+    """N* whose faces are not images through an involution (e.g. hcp(10-10)
+    with N odd): step 4 goes to the next N that has one (slab.symmetric_layers),
+    and compares with the 1x1 at that same N (2026-12-16)."""
+    import XSurf.workflow as workflow
+    monkeypatch.setattr(workflow, "symmetric_layers", lambda oriented, t, n, s: n + 1)
+    config = make_config(surface={"miller": [1, 1, 1], "supercell": [2, 2]})
+    status, result, _ = run_to_end(config, cluster, Model(offset=basic))
+    assert status == "done"
+    assert result.super_layers == result.layers + 1
+    assert result.super_reference.layers == result.layers + 1
+    assert result.super_final.layers == result.layers + 1
+    assert result.super_delta == pytest.approx(0.0, abs=1e-3)
+    text = (config.run_folder / f"{config.prefix}_results.txt").read_text()
+    assert f"at {result.layers + 1} layers, not {result.layers}: the first number" in text
+
+
+def test_supercell_without_a_symmetric_slab(make_config, cluster, monkeypatch):
+    """No slab from N* on with an involution (a compound whose faces always
+    differ): no supercell, a note in the results."""
+    import XSurf.workflow as workflow
+    monkeypatch.setattr(workflow, "symmetric_layers", lambda oriented, t, n, s: None)
+    config = make_config(surface={"miller": [1, 1, 1], "supercell": [2, 2]})
+    status, result, _ = run_to_end(config, cluster, Model(offset=basic))
+    assert status == "done" and result.super_final is None and result.super_layers is None
+    assert "4_super" not in phases(config)
+    text = (config.run_folder / f"{config.prefix}_results.txt").read_text()
+    assert "not computed: no slab from N* on has two faces" in text

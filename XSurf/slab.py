@@ -27,8 +27,8 @@ The steps, for a structure (config.Structure) and indices (h, k, l):
  8. rattle (supercell, section 11), kpoint_grids (PLAN.md, section 2).
 
 Who uses this module: workflow.py (build_slab, oriented_bulk, kpoint_grids,
-rattle, repeat), cli.cmd_show (report), output.py (build_slab, repeat,
-face_exchange).
+rattle, repeat, symmetric_layers), cli.cmd_show (report), output.py
+(build_slab, repeat, face_exchange, face_involution).
 """
 
 from dataclasses import dataclass
@@ -591,7 +591,8 @@ def face_exchange(slab, symprec=1e-3):
     axis in the plane), from spglib, as (R, t): R Cartesian 3x3, t fractional.
     None if the two faces are not equivalent (then sigma from the slab is the
     average of two different faces: a note in the results).
-    Used by rattle and report."""
+    Used by report and output.py (the note on inequivalent faces); the rattle
+    needs more: face_involution."""
     lattice = slab.cell.array
     try:
         dataset = spglib.get_symmetry((lattice, slab.get_scaled_positions(), slab.numbers),
@@ -606,76 +607,113 @@ def face_exchange(slab, symprec=1e-3):
     return None
 
 
+def face_involution(slab, symprec=1e-3):
+    """A face-exchange operation S (z -> -z) of the slab with S^2 = identity in
+    the slab's OWN cell (2026-12-16), as (R Cartesian 3x3, t fractional), or None.
+
+    In fractional coordinates S x = r x + t, so S^2 x = r r x + r t + t: S is an
+    involution if r r = 1 and r t + t is a lattice vector of this cell. Only
+    then does S do nothing but exchange the faces: its orbits are {top atom,
+    bottom atom}. An operation with S^2 != 1 also maps a face onto ITSELF (S^2 is
+    an operation inside each face), and a rattle symmetrized with it imposes
+    that symmetry on each face: on Si(001) 2x2 the 90-degree rotoinversion of
+    the odd slabs (S^2 = C2 about z) gave no dimers for N = 1 mod 4 (in-plane
+    displacements projected away) and flat dimers for N = 3 mod 4, while the
+    inversion of the even slabs gave the buckled dimers (prove_XSurf/Si_001).
+    Preference: inversion, then the mirror parallel to the surface, then a
+    2-fold axis in the plane (all involutions). Used by rattle and
+    symmetric_layers (workflow, step 4); face_exchange (any operation) says only
+    whether the faces are the same surface."""
+    lattice = slab.cell.array
+    try:
+        dataset = spglib.get_symmetry((lattice, slab.get_scaled_positions(), slab.numbers),
+                                      symprec=symprec)
+    except spglib.error.SpglibError:
+        return None
+    to_cart = lattice.T                                  # columns a1, a2, a3
+    found = {}
+    for r, t in zip(dataset["rotations"], dataset["translations"]):
+        cartesian = to_cart @ r @ np.linalg.inv(to_cart)
+        if cartesian[2, 2] > -0.999 or not np.array_equal(r @ r, np.eye(3, dtype=int)):
+            continue
+        square = r @ t + t                               # the translation of S^2
+        if np.abs(square - np.round(square)).max() > symprec:
+            continue
+        if np.allclose(cartesian, -np.eye(3), atol=1e-6):
+            rank = 0                                     # inversion
+        elif np.allclose(cartesian, np.diag([1.0, 1.0, -1.0]), atol=1e-6):
+            rank = 1                                     # mirror parallel to the surface
+        else:
+            rank = 2                                     # 2-fold axis in the plane
+        found.setdefault(rank, (cartesian, t))
+    return found[min(found)] if found else None
+
+
+def symmetric_layers(oriented, termination, layers, supercell=(1, 1)):
+    """The first number of layers >= `layers` whose slab (in the supercell) has
+    a face_involution: its two faces are the same surface and a rattle can
+    study ONE face (2026-12-16). Looks at most one stacking period beyond
+    `layers` (the symmetry of the slab repeats with it); None if none has one
+    (e.g. a compound whose two faces always differ). Used by workflow.Replay.walk
+    (step 4)."""
+    for n in range(layers, layers + len(oriented.stacking) + 1):
+        if face_involution(build_slab(oriented, termination, n, 10.0, supercell)) is not None:
+            return n
+    return None
+
+
 def rattle(slab, amplitude, layers, seed=RATTLE_SEED):
     """The slab (a supercell) with the atoms of the outer `layers` layers of
-    each face displaced at random (|d| <= amplitude, Angstrom), the same way on
-    the two faces (docs/slab_generation.md, section 11). Returns
-    (new slab, symmetric?). Used by workflow.Replay.start (supercells).
+    each face displaced at random (|d| <= amplitude, Angstrom), the two faces
+    images of each other through an involution S (face_involution;
+    docs/slab_generation.md, section 11). Returns the new slab. Used by
+    workflow.Replay.start (step 4, the supercell).
 
     - Layers per face: min(layers, N // 2), at least 1 (N = 1: the only layer).
     - Random vectors from a fixed seed: the same result at every replay.
-    - With a face-exchange operation S (r -> R r + tau, face_exchange): S is
-      in general NOT an involution in a supercell (a glide S of the 1x1 cell
-      gives S^2 = a translation of the 1x1, which is not one of the
-      supercell), so the atoms are taken orbit by orbit: i, S i, S^2 i, ...,
-      back to i after m steps. Displacements d_n = R^n d_0 on the orbit make
-      the displaced slab symmetric under S:
-          S(r_n + d_n) = r_(n+1) + R d_n = r_(n+1) + d_(n+1);
-      the orbit closes only if R^m d_0 = d_0, so d_0 is a random vector
-      projected on the vectors fixed by R^m: the average of (R^m)^k d over
-      k = 0..q-1, with q the order of R^m (R is orthogonal, R^q = 1).
-      m = 1 (an atom mapped onto itself) gives (d + R d) / 2.
-    - Without S (faces not equivalent), the bottom atoms get their own random d.
+    - S: r -> R r + t with S^2 = 1, so each top atom i has its image S i on the
+      bottom face: d(i) random, d(S i) = R d(i), and the displaced slab keeps S:
+          S(r_i + d_i) = r_(Si) + R d_i = r_(Si) + d_(Si).
+      pw.x finds S and keeps it during the relax: the two faces end in the same
+      reconstruction, and sigma = (E - N eps) / 2A is the sigma of ONE face.
+      Nothing else is imposed: no symmetry inside a face (that is why S must be
+      an involution, face_involution). An atom that is its own image (N = 1)
+      gets (d + R d) / 2.
+    - A slab without an involution: ValueError (workflow asks for the rattle
+      only at symmetric_layers).
     """
+    operation = face_involution(slab)
+    if operation is None:
+        raise ValueError("the slab has no face-exchange involution: its faces cannot be "
+                         "rattled as one surface (slab.symmetric_layers)")
     n_layers = slab.info["layers"]
     per_layer = slab.info["planes_per_layer"]
     total = n_layers * per_layer
     k = max(1, min(layers, n_layers // 2)) * per_layer
     tags = slab.get_tags()
     top = [i for i, t in enumerate(tags) if t > total - k]
-    bottom = [i for i, t in enumerate(tags) if t <= k]
     rng = np.random.default_rng(seed)
-
-    def random_vector():
-        direction = rng.normal(size=3)
-        return direction / np.linalg.norm(direction) * amplitude * rng.random() ** (1 / 3)
-
-    operation = face_exchange(slab)
-    displacement = np.zeros((len(slab), 3))
-    done = set()
+    r_cart, tau = operation
+    r_frac = np.linalg.inv(slab.cell.array.T) @ r_cart @ slab.cell.array.T
     frac = slab.get_scaled_positions()
-    if operation is not None:
-        r_cart, tau = operation
-        r_frac = np.linalg.inv(slab.cell.array.T) @ r_cart @ slab.cell.array.T
 
-        def image(i):
-            target = r_frac @ frac[i] + tau
-            return next(j for j in range(len(slab))
-                        if slab.numbers[j] == slab.numbers[i] and _same_site3(frac[j], target))
+    def image(i):
+        target = r_frac @ frac[i] + tau
+        return next(j for j in range(len(slab))
+                    if slab.numbers[j] == slab.numbers[i] and _same_site3(frac[j], target))
 
+    displacement = np.zeros((len(slab), 3))
     for i in top:
-        if i in done:
-            continue
-        d = random_vector()
-        if operation is None:
-            displacement[i] = d
-            done.add(i)
-            continue
-        orbit = [i]
-        while (j := image(orbit[-1])) != i:
-            orbit.append(j)
-        power = np.linalg.matrix_power(r_cart, len(orbit))
-        q = next(q for q in range(1, 13) if np.allclose(np.linalg.matrix_power(power, q), np.eye(3)))
-        d0 = np.mean([np.linalg.matrix_power(power, n) @ d for n in range(q)], axis=0)
-        for n, atom in enumerate(orbit):
-            displacement[atom] = np.linalg.matrix_power(r_cart, n) @ d0
-        done.update(orbit)
-    for i in bottom:
-        if i not in done:
-            displacement[i] = random_vector()
+        direction = rng.normal(size=3)
+        d = direction / np.linalg.norm(direction) * amplitude * rng.random() ** (1 / 3)
+        j = image(i)
+        if j == i:
+            displacement[i] = (d + r_cart @ d) / 2
+        else:
+            displacement[i], displacement[j] = d, r_cart @ d
     moved = slab.copy()
     moved.positions = slab.positions + displacement
-    return moved, operation is not None
+    return moved
 
 
 def kpoint_grids(bulk_cell, bulk_grid, slab_cell, oriented_cell, supercell=(1, 1)):

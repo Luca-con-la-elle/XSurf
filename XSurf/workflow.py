@@ -24,12 +24,13 @@ The sequence (PLAN.md, section 2):
   3. recheck: (N_max, V*) against (N*, V*); lost -> the layer sweep again at
      V* from N*, then the vacuum sweep at the new N*                         3_check_p<n>,
                                                                              3_vacuum_p<n>
-  4. supercell (only if surface.supercell is not [1, 1]): (N*, V*) in the
-     s1 x s2 cell, outer layers rattled (slab.rattle), relaxed               4_super
-  5. if its surface energy is LOWER than the 1x1 one by more than the
-     tolerance (a reconstruction): relaxes in the supercell at (N_max, V*) and
-     (N*, V_max), compared with (N*, V*); a lost parameter is swept again in
-     the supercell                                                           5_super_check_p<n>
+  4. supercell (only if surface.supercell is not [1, 1]), DETECTION only
+     (2026-12-16): N4 = the first N >= N* whose faces are images through an
+     involution (slab.symmetric_layers: the rattle then studies ONE face);
+     (N4, V*) in the s1 x s2 cell from the relaxed 1x1 (N4, V*), outer layers
+     rattled (slab.rattle), relaxed; RECONSTRUCTION if its sigma is lower than
+     the 1x1's by more than the tolerance. Its convergence in layers and
+     vacuum is not checked: a separate study, later                         4_super
   -> Result, written by output.write in <run folder>/<prefix>_results.txt; DONE
 
 Which calculation is which: a slab is identified by (layers, vacuum,
@@ -73,11 +74,12 @@ from . import output, slurm
 from .convergence import converged_against, converged_index, next_step
 from .parser import read_output
 from .qe_input import calculation_name, pw_input
-from .slab import build_slab, kpoint_grids, orient, oriented_bulk, rattle, repeat
+from .slab import (build_slab, kpoint_grids, orient, oriented_bulk, rattle, repeat,
+                   symmetric_layers)
 from .structure import build_atoms
 from .surface import fit, per_surface_atom, surface_energy, tail_fits
 
-# Most passes of the recheck (3) and of the supercell check (5) before the run stops.
+# Most passes of the recheck (step 3) before the run stops.
 MAX_PASSES = 3
 
 
@@ -148,12 +150,13 @@ class Result:
     check: Point                   # the last recheck (N_max, V*)
     fit: object                    # surface.SlabFit through the converged layer points, or None
     passes: int                    # passes of step 3
-    super_final: Point | None      # the supercell at its (N*, V*), or None
-    super_delta: float | None      # meV/A^2: sigma(supercell) - sigma(1x1)
+    super_final: Point | None      # the supercell at (super_layers, V*), or None
+    super_reference: Point | None  # the 1x1 at (super_layers, V*): the comparison (final
+                                   # if super_layers == N*), or None
+    super_delta: float | None      # meV/A^2: sigma(supercell) - sigma(super_reference)
     reconstruction: bool           # super_delta < -tolerance
-    super_layers: int | None
-    super_vacuum: float | None
-    super_passes: int              # passes of step 5 (0: not needed)
+    super_layers: int | None       # N4 = slab.symmetric_layers from N*; None without a
+                                   # supercell, or when no slab has a face involution
     bulk_magnetization: float | None = None   # absolute magnetization of the bulk reference
                                    # (Bohr mag. per cell), None if not computed
 
@@ -254,6 +257,11 @@ class Replay:
             else:
                 why = "; ".join(output.problems) if output else \
                     f"no output (see {calc.phase}/slurm-{submit[1]}_{submit[2]}.out)"
+                if output is None or not output.finished:
+                    # what SLURM said about the task (time limit, memory, crash)
+                    said = slurm.task_report(self.folder / calc.phase, submit[1], submit[2])
+                    if said:
+                        why += f"; slurm: {said}"
                 if not (last or "").startswith("FAILED"):
                     self.log.write(self.config, calc.phase, calc.name, f"FAILED {why}")
                 raise Failed(f"{calc.phase}/{calc.name}: {why}")
@@ -332,7 +340,7 @@ class Replay:
         else:
             atoms = recentre(base, vacuum)
         if tuple(supercell) != (1, 1):
-            atoms, _ = rattle(repeat(atoms, supercell), surface.rattle, surface.rattle_layers)
+            atoms = rattle(repeat(atoms, supercell), surface.rattle, surface.rattle_layers)
         return atoms, base is None and tuple(supercell) == (1, 1)
 
     def calc(self, phase, layers, vacuum, supercell=(1, 1)):
@@ -449,35 +457,23 @@ class Replay:
         slab_fit = fit([p.n_atoms for p in converged], [p.energy for p in converged],
                        self.area)
 
-        # 4-5. the supercell
+        # 4. the supercell: detection only (user, 2026-12-16; the old step 5, a
+        # convergence in the supercell, was removed: each N relaxed into another
+        # minimum, prove_XSurf/Si_001). At the first N >= N* whose faces are images
+        # through an involution (slab.symmetric_layers), so that the rattle
+        # studies ONE face; its 1x1 at (N4, V*) is the reference of the comparison.
         supercell = tuple(config.surface.supercell)
-        super_final = delta = super_n = super_v = None
-        reconstruction, super_passes = False, 0
+        super_final = super_reference = delta = super_n = None
+        reconstruction = False
         if supercell != (1, 1):
-            super_n, super_v = n_star, v_star
-            super_final = self.point("4_super", super_n, super_v, supercell)
-            delta = (super_final.sigma - final.sigma) * 1000
-            reconstruction = delta < -config.sigma_tol
-            if reconstruction:
-                super_n_max, super_v_max = n_max, v_max
-                for super_passes in range(1, MAX_PASSES + 1):
-                    phase = f"5_super_check_p{super_passes}"
-                    more_layers = self.point(phase, super_n_max, super_v, supercell)
-                    more_vacuum = self.point(phase, super_n, super_v_max, supercell)
-                    layers_lost = self.lost(more_layers, super_final)
-                    vacuum_lost = self.lost(more_vacuum, super_final)
-                    if not (layers_lost or vacuum_lost):
-                        break
-                    if layers_lost:
-                        points, k = self.sweep(phase, "layers", super_v, super_n, supercell)
-                        super_n, super_n_max = points[k].layers, points[-1].layers
-                    if vacuum_lost:
-                        points, k = self.sweep(phase, "vacuum", super_n, super_v, supercell)
-                        super_v, super_v_max = points[k].vacuum, points[-1].vacuum
-                    super_final = self.point(phase, super_n, super_v, supercell)
-                else:
-                    raise Failed(f"convergence lost in the supercell at every check "
-                                 f"({MAX_PASSES} passes)")
+            super_n = symmetric_layers(self.oriented, config.surface.termination, n_star,
+                                       supercell)
+            if super_n is not None:
+                super_reference = final if super_n == n_star else \
+                    self.point("4_super", super_n, v_star)
+                super_final = self.point("4_super", super_n, v_star, supercell)
+                delta = (super_final.sigma - super_reference.sigma) * 1000
+                reconstruction = delta < -config.sigma_tol
 
         return Result(
             eps_bulk=self.eps, bulk_pressure=pressure, bulk_grid=self.bulk_grid,
@@ -485,9 +481,9 @@ class Replay:
             area=self.area, layer_points=tuple(layer_points), layer_vacuum=layer_vacuum,
             vacuum_points=tuple(vacuum_points), layers=n_star, vacuum=v_star,
             layers_max=n_max, vacuum_max=v_max, final=final, check=check, fit=slab_fit,
-            passes=passes, super_final=super_final, super_delta=delta,
-            reconstruction=reconstruction, super_layers=super_n, super_vacuum=super_v,
-            super_passes=super_passes, bulk_magnetization=self.bulk_magnetization)
+            passes=passes, super_final=super_final, super_reference=super_reference,
+            super_delta=delta, reconstruction=reconstruction, super_layers=super_n,
+            bulk_magnetization=self.bulk_magnetization)
 
 
 def advance(config, log, states, run=subprocess.run):

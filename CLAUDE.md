@@ -49,6 +49,20 @@ its modules copied and adapted (do not import from XBulk, do not change XBulk fr
   filled from prove_XBulk (TESI/prove_XSurf/README.md): Au_111_smoke_v2, graphite_0001_d3,
   Au_111_us, Au_211_us (+ stage 2 bulk_reference primitive), Ni_111_nc (bulk Ni_fcc_novdw; Ni_111_us
   not runnable), Si_001. None run yet on leonardo. The user does commit / push / pull himself.
+- 2026-12-16: each beat of the daemon in a child process (`daemon.child_beat`, `XSurf daemon
+  beat`: leonardo's 600 s CPU limit per process killed the XSurf daemon); DEAD daemon in
+  `status_line` and noted by the next one; `XSurf status` warns NOT advancing and lists the
+  calculations ended but not read yet; FAILED lines say why (`parser.scf_diagnosis`,
+  `parser.relax_diagnosis`, `slurm.task_report`). Same change in XBulk and XSurf; awaiting the
+  user's commit.
+- 2026-12-16 (later): step 5 REMOVED (user): the supercell is detection only, at
+  `slab.symmetric_layers` (first N ≥ N* whose faces are images through an involution); the
+  rattle symmetrized with `slab.face_involution` (S² = 1: one face studied, nothing imposed
+  inside a face; the old S² ≠ 1 gave the N mod 4 minima of Si_001); results: σ against the 1x1
+  at the same N, space groups, "convergence not verified"; note on inequivalent terminations.
+  The reconstruction study (seeds, terminations, its own convergence) is for later.
+  Awaiting the user's commit.
+- 2026-12-16 (late): `qe.ions.upscale: 1` by default (`qe_input.DEFAULTS`, template, short): the user's conv_thr is kept for the whole relax (pw.x's 100 lowered it to conv_thr/100, below the noise floor of Au_111_smoke_v2). Awaiting the user's commit.
 - Jobs: 1 GPU, 8 CPUs, `pw.x -nk 1`, 2 hours (the user's practice): restarts do the rest.
 - The global log is ~/.xsurf/xsurf.log ($XSURF_HOME in the tests); job script variable $XSURF_NAME.
 
@@ -81,6 +95,8 @@ its modules copied and adapted (do not import from XBulk, do not change XBulk fr
 - Tests: `pytest` (from the XSurf folder).
 - `XSurf show file.yaml [--layers N] [--vacuum V] [--xyz slab.xyz]`: the slab, without submitting.
 - Runs: `XSurf run file.yaml`, `XSurf status [file.yaml] [-n N]`, `XSurf stop file.yaml`,
-  `XSurf daemon start|stop|status` (also `python -m XSurf ...`). Tests never start a real daemon
+  `XSurf daemon start|stop|status|beat` (also `python -m XSurf ...`). Tests never start a real daemon
   (`conftest.FakePopen`). The XSurf daemon (~/.xsurf) runs next to XBulk's (~/.xbulk).
-- Crontab for restarts: `*/10 * * * * bash -lc "$HOME/.local/bin/XSurf daemon start"`.
+- No cron on leonardo (`crontab` and `scrontab` disabled, 2026-12-16): after a reboot of the
+  login node start the daemon by hand (`XSurf status` says DEAD). Elsewhere:
+  `*/10 * * * * bash -lc "$HOME/.local/bin/XSurf daemon start"`.

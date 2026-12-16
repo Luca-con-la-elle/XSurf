@@ -28,7 +28,7 @@ kpoints:                           # R  [n1, n2, n3] of the bulk primitive cell,
 surface:                           # R
   miller:                          #    [h, k, l] on the conventional cell; hex also [h, k, i, l]
   termination: 0                   # O  plane index (XSurf show lists them)
-  supercell: [1, 1]                # O  [s1, s2]: final rattled relax for reconstructions
+  supercell: [1, 1]                # O  [s1, s2]: final rattled relax: reconstruction? (detection only)
   rattle: 0.05                     # O  Angstrom, supercell only
   rattle_layers: 2                 # O  outer layers per face that are rattled
   bulk_reference: oriented         # O  oriented (k errors cancel, costly) | primitive (your grid, cheap, drift in N)
@@ -72,6 +72,7 @@ qe:                                # O  any pw.x setting, by namelist, as it is 
     mixing_beta: 0.33
   ions:
     ion_dynamics: bfgs
+    upscale: 1
 
 run_dir:                           # O  parent of the run folder; default: folder of this file
 outdir:                            # R  pw.x's files, e.g. $SCRATCH/xsurf; never removed by XSurf

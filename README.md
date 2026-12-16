@@ -11,7 +11,8 @@ bulk converged with XBulk and the Miller indices of a surface it
    free, on the surface energy σ;
 4. checks again the layers at the chosen vacuum;
 5. optionally relaxes the converged slab in an N×M **supercell**, with the outer layers
-   rattled, to look for reconstructions (and checks the convergence there if it finds one);
+   rattled, to see whether the surface reconstructs (detection only: the convergence of a
+   reconstructed surface is a separate study);
 6. writes σ (direct, Boettger, fit), the relaxed structure ready for pw.x and its
    relaxation plane by plane, in one file.
 
@@ -108,7 +109,18 @@ Choose `termination` here when there is more than one (compounds, hcp(10-10), ..
 - The bulk reference: see below.
 - With a supercell, the 1x1 grid is rounded so that the supercell samples exactly the same
   k-points: without a reconstruction it gives the same σ. A lower σ (by more than the
-  tolerance) is a reconstruction, and the layers and vacuum are checked again in the supercell.
+  tolerance) is a reconstruction: reported, with the space groups of the ideal and relaxed
+  supercell and its structure; its convergence in layers and vacuum is NOT checked (a
+  separate study, user 2026-12-16).
+- The supercell studies **one face**: the two faces are displaced as images of each other
+  through an involution (inversion, mirror, 2-fold axis in the plane) and stay so in the
+  relax, so σ is that of one face, not the average of two reconstructions. If the N* slab
+  has no such symmetry (hcp(10-10) with N* odd), the first N > N* that has it is used.
+  One rattle: a lower (metastable-free) minimum may exist.
+- **Terminations**: when (hkl) has more than one inequivalent termination (`XSurf show`
+  lists them: hcp(10-10), compounds), each is a different surface with its own σ and
+  reconstruction: one run per termination (`surface.termination`, a new prefix). The
+  results file reminds it.
 
 ### The bulk reference (`surface.bulk_reference`)
 
@@ -158,7 +170,21 @@ XSurf daemon status | start | stop
 
 As in XBulk, every command ends at once and the **daemon** (one per user, on the login node, a
 beat every 2 minutes) does the work. It keeps no memory of its own: if it stops, start it again
-and it goes on. Automatic restart, in `crontab -e`:
+and it goes on.
+
+Each beat runs in a **child process** (`XSurf daemon beat`): the login nodes of leonardo kill
+any process after 600 s of CPU time (`ulimit -t`), and a daemon that did the beats itself
+(~3 s each) was killed after ~7 hours without a word (2026-12-16). The daemon now only sleeps;
+a beat that fails or is killed is a note in the log (`beat failed (killed by SIGKILL)`, ...).
+A daemon that dies anyway (reboot) shows as `daemon: DEAD (..., last beat ...)` in
+`XSurf status`, and the next one writes in the log that the previous one ended without
+stopping. `XSurf status` also warns `NOT advancing` for every run when the daemon is not
+running, and lists the calculations that ended but the daemon has not read yet (the last
+event of the log, `RUNNING`, is only what the daemon has seen).
+
+Automatic restart: **not possible on leonardo**, where `crontab` and `scrontab` are disabled
+(2026-12-16). After a reboot of the login node `XSurf status` says DEAD: start it again with
+`XSurf daemon start` (or `XSurf run`, which starts it too). On a cluster that allows cron:
 
 ```
 */10 * * * * bash -lc "$HOME/.local/bin/XSurf daemon start"
@@ -169,6 +195,12 @@ A calculation that fails stops the run (`FAILED ...` in the log): look at its `.
 each calculation submitted from scratch at most 1 + `max_extra` times). A relax stopped more
 than `max_restarts` times also stops the run; `XSurf run` again goes on restarting it from
 where it is (give more `--time`, or a larger `max_restarts`).
+
+The FAILED line says why (2026-12-16): for an scf, which one, its best and last
+accuracy against the `conv_thr` in force (and whether the relax had lowered it: `upscale`),
+stagnating or still improving; for a relax, what stopped the bfgs (nstep, pw.x gave up, the
+scf, max_seconds) and its last energy and gradient errors; without JOB DONE or without
+output, the line of `slurm-<job>_<task>.out` that says why (time limit, memory, crash).
 
 ## 5. What you get
 
@@ -199,7 +231,7 @@ job.sh
 0_bulk/                          the bulk reference (scf): oriented or primitive cell
 1_layers/  2_vacuum/             the two sweeps
 3_check_p1/  3_vacuum_p1/ ...    the recheck (and the sweeps done again, if needed)
-4_super/  5_super_check_p1/      the supercell and its checks
+4_super/                         the supercell (and the 1x1 at its N, if not N*)
 <phase>/<name>/<name>.pwi, .pwo  one folder per calculation
 <prefix>_results.txt
 <prefix>.log                     the log of this run

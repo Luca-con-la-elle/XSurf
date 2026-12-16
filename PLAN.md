@@ -28,6 +28,18 @@ second round of cluster tests (section 7), filled from prove_XBulk.
   the old code (it happened to XBulk's v3 runs). Between two beats, if a `.py` of the package is
   newer than at its start, it writes a note and replaces itself with `os.execv` (same pid,
   `daemon.pid` kept; `daemon.is_self` lets the new process start in the foreground).
+- **Each beat in a child process** (2026-12-16, `daemon.child_beat`, `XSurf daemon beat`): the
+  login nodes of leonardo have `ulimit -t 600` (soft = hard, SIGKILL, CPU time survives
+  `os.execv`); XSurf's daemon, beating itself at ~3 s of CPU, was killed after ~7 h and its Si_001
+  looked RUNNING for hours. The child starts from 0 CPU; the daemon only sleeps. A failed or
+  killed child, or one longer than `BEAT_TIMEOUT`, is a note in the log. A daemon that dies
+  leaves `daemon.pid`: `status_line` says DEAD, the next daemon notes it (`previous_death`);
+  `XSurf status` warns NOT advancing and lists calculations ended but not read yet (squeue).
+- **FAILED says why** (2026-12-16, user: for every failure): `parser.scf_diagnosis` (which scf,
+  best / last accuracy, conv_thr in force and whether the relax lowered it, stagnating or
+  improving), `parser.relax_diagnosis` (nstep, pw.x gave up, the scf, max_seconds; last energy
+  and gradient errors), `slurm.task_report` (the reason in slurm-<job>_<task>.out when there is
+  no JOB DONE or no output).
 - **A separate repository**, XBulk's modules **copied** and adapted (XBulk stays untouched while it is
   tested on the cluster); its own daemon and log in `~/.xsurf/`; command `XSurf`.
 - **The slab is built with ASE + spglib**, no pymatgen (user, 2026-12-14, after the tests of
@@ -71,8 +83,7 @@ second round of cluster tests (section 7), filled from prove_XBulk.
 | 1 | `1_layers` | relax for N = start + i·step layers, at the vacuum V_ref = the middle of the initial vacuum sweep (user, 2026-12-14) |
 | 2 | `2_vacuum` | relax at N*, vacuum = start + i·step, each from the relaxed (N*, V_ref) recentred |
 | 3 | `3_check_pN`, `3_vacuum_pN` | recheck: (N_max, V*) against (N*, V*); lost → layer sweep again at V* (in `3_check_pN`), vacuum sweep again at the new N* (`3_vacuum_pN`), then the recheck again (at most 3 passes) |
-| 4 | `4_super` | only with a supercell: NxM from the relaxed 1x1, the 2 outer layers of each face rattled symmetrically, relax at (N*, V*) |
-| 5 | `5_super_check_pN` | only if σ(NxM) < σ(1x1) − tol (a reconstruction): relaxes in the NxM at (N_max, V*) and (N*, V_max), compared with (N*, V*); a lost parameter is swept again in the NxM |
+| 4 | `4_super` | only with a supercell, DETECTION only (user, 2026-12-16): N4 = the first N ≥ N* whose faces are images through an involution (`slab.symmetric_layers`); NxM from the relaxed 1x1 (N4, V*), the 2 outer layers of each face rattled as images of each other (`slab.rattle`, `slab.face_involution`), relax; σ against the 1x1 at (N4, V*) |
 
 - Each sweep: the relaxed σ (meV/Å²) of each point with XBulk's convergence rule
   (`convergence.converged_index`, generalized to a list of (values, tolerance)); the layer sweep
@@ -87,9 +98,15 @@ second round of cluster tests (section 7), filled from prove_XBulk.
 - **Why the supercell needs no new sweep without a reconstruction**: the in-plane k-grid of the 1x1
   is rounded up to a multiple of (s1, s2), so the NxM samples exactly the same k-points folded back
   (docs/slab_generation.md, section 11). An unreconstructed surface is then the same system in the
-  two cells: same σ, same convergence. A lower σ means the surface reconstructed, and the
-  recheck of step 5 tells whether the convergence still holds. σ(NxM) > σ(1x1) + tol should not
-  happen (the relax starts from the relaxed 1x1), so it goes in the results as a warning.
+  two cells: same σ, same convergence. A lower σ means the surface reconstructed: reported, its
+  convergence NOT checked. The old step 5 (layers and vacuum swept again in the NxM) was removed
+  (user, 2026-12-16): on Si_001 every N relaxed into another minimum (buckled, flat or no dimers,
+  by N mod 4) because the rattle was symmetrized with a face exchange S with S² ≠ 1 (a 90°
+  rotoinversion for N odd), which also imposed a symmetry inside each face; with an involution
+  (S² = 1) only the faces are tied, and the N even slabs (one minimum) gave σ within 0.2 meV/Å²
+  from N = 8 to 18. The convergence of a reconstruction is a separate study, later (per
+  termination, several seeds, layers from the bulk positions + the same rattle, vacuum from the
+  relaxed reconstructed slab). σ(NxM) > σ(1x1) + tol should not happen, so it is a warning.
 - **K-points**: Δk = min_i |b_i|/N_i of the bulk grid (the user's, on the primitive cell);
   slab N_1,2 = ceil(|b_1,2^slab|/Δk), rounded up to multiples of (s1, s2), N_3 = 1; oriented bulk with
   the same N_1,2 and N_3 = ceil(|b_3|/Δk). Symmetry checked by `kpoints.check_grid` (from XBulk);
@@ -128,9 +145,9 @@ kpoints: [16, 16, 16]          # the bulk grid, on the primitive cell of `struct
 surface:
   miller: [1, 1, 1]            # on the CONVENTIONAL cell; hex also [h, k, i, l]
   termination: 0               # plane index (XSurf show lists them)
-  supercell: [1, 1]            # e.g. [2, 2]: final rattled relax (steps 4-5)
+  supercell: [1, 1]            # e.g. [2, 2]: final rattled relax (step 4, detection only)
   rattle: 0.05                 # Angstrom, supercell only, fixed seed
-  rattle_layers: 2             # outer layers per face (at most N // 2), same displacements on both faces
+  rattle_layers: 2             # outer layers per face (at most N // 2), faces images through an involution
   bulk_reference: oriented     # | primitive: the cell of eps_bulk (docs/surface_energy.md, section 2)
 convergence:
   layers: {start: 3, step: 1, nstep: 5}     # start >= 1 (AAA or ABAB stackings)
@@ -143,6 +160,12 @@ thresholds: / qe: / run_dir: / outdir: / cluster:              # as XBulk
 `qe` shows every key of XBulk's `qe` section except `cell` (user, 2026-12-16: all of them
 touchable in the input), with `control.tstress: false` (`qe_input.DEFAULTS`): the stress of a slab
 has no meaning (the vacuum is in the volume); the bulk reference always gets `tstress = .true.`.
+
+upscale 1 for every relax (user, 2026-12-16; `qe_input.DEFAULTS`): pw.x keeps the user's
+conv_thr for the whole relax. With its default 100 it lowers conv_thr near the minimum down to
+conv_thr / 100 (only conv_thr: etot_conv_thr and forc_conv_thr never change); on
+prove_XSurf/Au_111_smoke_v2 this gave 1e-10 against an scf noise floor of ~1e-9 (FAILED after
+500 iterations). The precision of a calculation is the user's choice, all along.
 
 electron_maxstep 500 for every calculation, as XBulk (user, 2026-12-16: a cap, not a cost;
 prove_XBulk/mixing_tests_Ni).
@@ -214,7 +237,7 @@ form (interfaces, dissociations).
    `examples/Au_111.yaml`; tests of the geometry (docs/slab_generation.md, section 8 table).
 2. slurm + log (copied).
 3. convergence + surface + workflow + fake cluster (fake pw.x: E(N) = N ε + 2Aσ + c e^(−N/λ), and a
-   fake reconstruction in the 2x2 that triggers step 5); tests of σ on the real Au data
+   fake reconstruction in the 2x2, detected by step 4); tests of σ on the real Au data
    (`Au_Interface/slab_layers_vacuum_conv/layers_convergence.dat`).
 4. daemon + cli (copied, + show).
 5. output + README.md (user guide).
@@ -228,7 +251,7 @@ Second round (2026-12-16, prove_XSurf/README.md, inputs filled from the newest p
 `Au_111_us` and `Au_211_us` (Au_fcc_us: a 4.16376, 60 Ry, k 18; 211 stage 2 with
 `bulk_reference: primitive`), `Ni_111_nc` (Ni_fcc_novdw: a 3.52480 from the BM fit of its E(V),
 120 Ry, k 15, noncollinear; `Ni_111_us` not runnable: Ni_fcc_us failed in the cutoff sweep),
-`Si_001` (Si_diamond: a 5.46885, 35 Ry, k 10; the only test of steps 4-5). Main goal: the
+`Si_001` (Si_diamond: a 5.46885, 35 Ry, k 10; the only test of step 4). Main goal: the
 layer rule against σ(last) and the fit (columns `fit N..` and `dev` of the layer table).
 Then the error-handling phase, as XBulk.
 

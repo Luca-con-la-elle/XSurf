@@ -271,16 +271,25 @@ All checked by tests/test_slab.py (lengths, angles, spacings, letters, kinds).
     1 per face and the central layer stays; with N = 1 the only layer is rattled (symmetrized as below);
   - each atom of the top layers gets a random vector of length ≤ `surface.rattle` (0.05 Å by
     default), from a fixed seed: the replay must give the same input every time;
-  - **symmetric rattle**: with S: r → R r + τ the operation that exchanges the two faces
-    (`slab.face_exchange`), the displacements follow the orbits of S. In a supercell S is in general
-    NOT an involution: a glide of the 1x1 cell gives S² = a translation of the 1x1, which is not a
-    translation of the supercell (found on Au(100), 6 layers, 2x2), so S sends i → j → k ≠ i. On an
-    orbit i₀, i₁ = S i₀, ..., back to i₀ after m steps, d_n = Rⁿ d₀ gives
-    S(r_n + d_n) = r_(n+1) + R d_n = r_(n+1) + d_(n+1); the orbit closes if R^m d₀ = d₀, so d₀ is the
-    random vector projected on the vectors fixed by R^m (the average of (R^m)^k d over its order).
-    m = 1 gives (d + R d)/2. The two faces stay equivalent, so σ = (E − Nε)/(2A) still holds, and
-    pw.x keeps S. With N = 1 the projection can give zero (in the 2x2, each atom of the single plane
-    may be its own inversion centre): a one-layer slab is not rattled.
+  - **one face, symmetric rattle** (2026-12-16): S: r → R r + τ is a face-exchange operation with
+    **S² = identity** (`slab.face_involution`: inversion, then the mirror parallel to the surface,
+    then a 2-fold axis in the plane). Each top atom i has its image S i on the bottom face:
+    d(i) random, d(S i) = R d(i), so S(r_i + d_i) = r_(Si) + R d_i = r_(Si) + d_(Si) and the
+    displaced slab keeps S. pw.x keeps S in the relax: the two faces end in the same
+    reconstruction, and σ = (E − Nε)/(2A) is the σ of ONE face, never the average of two.
+    An atom that is its own image (N = 1) gets (d + R d)/2 (zero under inversion: a one-layer slab
+    is not rattled by it).
+  - **Why S² = 1** (prove_XSurf/Si_001): the first face exchange spglib gives may have S² ≠ 1,
+    e.g. the 90° rotoinversion of Si(001) slabs with N odd (S² = C2 about z), or a glide in a
+    supercell (S² = a translation of the 1x1 that the supercell does not have). S² is then an
+    operation that maps each face onto ITSELF, and a rattle symmetrized with S imposes it on each
+    face. Si(001) 2x2: N even (inversion) → buckled dimers, σ ≈ 81.4 meV/Å²; N ≡ 1 mod 4 (orbits of
+    2, R² = C2) → in-plane displacements projected away, no dimers, 131 = the 1x1; N ≡ 3 mod 4
+    (orbits of 4) → atoms of the same face tied, flat dimers, 85. With an involution every N has
+    the same freedom (the odd ones use a diagonal 2-fold axis in the plane).
+  - **Slabs without an involution** (faces that are different surfaces: hcp(10-10) with N odd, a
+    compound whose faces differ): no rattle; the supercell step uses the first N ≥ N* that has
+    one (`slab.symmetric_layers`), or none (a note).
   Why only the outer layers is enough: pw.x finds the symmetry of the whole cell, so breaking it in
   one layer removes it everywhere; the forces on the inner atoms are then free, and they follow a
   reconstruction that involves the subsurface. The inner layers, already relaxed and bulk-like,
