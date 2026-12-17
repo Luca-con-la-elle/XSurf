@@ -9,7 +9,7 @@ import pytest
 
 from XSurf.config import Structure
 from XSurf.slab import build_slab, orient
-from XSurf.surface import (EV_PER_A2_IN_J_PER_M2, boettger, fit, tail_fits, per_surface_atom,
+from XSurf.surface import (EV_PER_A2_IN_J_PER_M2, boettger, fit, per_surface_atom,
                            relaxation, surface_energy)
 
 OLD = Path(__file__).resolve().parents[2] / "Au_Interface" / "slab_layers_vacuum_conv"
@@ -49,23 +49,6 @@ def test_fit_two_points_has_no_errors():
     assert fit([6], [1.0], 7.0) is None
 
 
-def test_tail_fits():
-    """For slab i, the fit through i..last, at least 4 slabs: on the exact model
-    every fit gives sigma; the last 3 slabs have none; with noise, the fit of
-    slab 0 is the fit through every slab."""
-    n, e = model(range(3, 10))                         # 7 slabs
-    rows = tail_fits(n, e, 7.0)
-    assert rows[-3:] == [None, None, None]
-    assert all(s == pytest.approx(0.05) for s in rows[:-3])
-    assert tail_fits(n[:3], e[:3], 7.0) == [None, None, None]
-    noisy = e + np.array([0.0, 0.01, 0.0, 0.01, 0.0, 0.01, 0.0])
-    rows = tail_fits(n, noisy, 7.0)
-    assert rows[0] == pytest.approx(fit(n, noisy, 7.0).sigma)
-    assert rows[3] == pytest.approx(fit(n[3:], noisy[3:], 7.0).sigma)
-
-
-@pytest.mark.skipif(not (OLD / "layers_convergence.dat").exists(),
-                    reason="the user's old Au calculations are not here")
 def test_old_au111_fit():
     """docs/surface_energy.md, section 6: sigma_fit = 45.13 / 45.72 / 46.02 meV/A^2
     from N >= 6 / 9 / 12; slope - eps_bulk = +0.54 / -0.06 / -0.32 meV/atom."""

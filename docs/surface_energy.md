@@ -108,10 +108,14 @@ weighs on σ (small for Au(111), larger for open faces). An unrelaxed σ is not 
 
 ## 6. Convergence in N and in vacuum
 
-- The rule of XBulk (`convergence.converged_index`), used for the **vacuum**: a point is converged
-  when at least 3 later points have been computed and the point and all the later ones agree, i.e.
-  the spread of σ_relaxed is below the tolerance. The first converged point is chosen; points are
-  added with the same step, at most `max_extra` (also for the layers).
+- **The rule, for the layers and the vacuum** (user, 2026-12-17; `convergence.converged_index`, as
+  XBulk): a point is converged when at least 3 later points have been computed and the point and
+  all the later ones are within the tolerance of the last, most converged one,
+  |σ(j) − σ(last)| < tol for every j ≥ N, on the direct σ (the formula). The first converged point
+  is chosen; points are added with the same step, at most `max_extra`. The fit of section 4
+  through the converged slabs N*..last is only reported, with its difference from σ(N*). The
+  bullet below is the rule of 2026-12-16 (history: why the fit through every slab was rejected).
+  On the old Au(111) data with this rule: 3 → N* = 3, 2 → 3, 1 → 9 (last 12).
 - Tolerance on σ itself, `sigma_meV_A2` in meV/Å² (user, 2026-12-15). It replaced the tolerance
   per surface atom of 2026-12-14 (σ·A/n_layer in meV/atom): that one means tol_σ = tol × n_layer/A,
   i.e. a stricter tolerance on σ for open faces (for Au, 1 meV/atom is 0.139 meV/Å² on (111),
@@ -119,7 +123,7 @@ weighs on σ (small for Au(111), larger for open faces). An unrelaxed σ is not 
   precision is the same for every face (what the comparison of faces, Wulff shapes, needs), and
   it does not change with a supercell either. Default **3 meV/Å²** (user, 2026-12-15: as few
   layers as possible, because supercells and adsorbates multiply the atoms).
-- **Layers: against σ(last) and the fit** (user, 2026-12-16; `convergence.converged_against`,
+- **(Until 2026-12-17) Layers: against σ(last) and the fit** (user, 2026-12-16; `convergence.converged_against`,
   replacing the growing fits of 2026-12-15). N is converged when at least 3 slabs come after it
   and every slab j from N to the last is within the tolerance of BOTH references:
 

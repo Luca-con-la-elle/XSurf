@@ -142,7 +142,7 @@ def test_template_as_written(write):
         load_config(write(empty))
     config = load_config(write(filled_template()))
     assert config.max_seconds == int(2 * 3600 * MAX_SECONDS_FRACTION)
-    assert config.max_restarts == 20
+    assert config.max_restarts == 10
     assert "$XSURF_NAME.pwi" in config.cluster and config.vacuum.middle == 12
 
 

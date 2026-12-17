@@ -22,7 +22,7 @@ def basic(layers, vacuum, supercell):
 def phases(config):
     """{phase folder: [calculation names]} of what is on disk."""
     return {p.name: sorted(c.name for c in p.iterdir() if c.is_dir())
-            for p in sorted(config.run_folder.iterdir()) if p.is_dir()}
+            for p in sorted(config.run_folder.iterdir()) if p.is_dir() and p.name != "plots"}
 
 
 def test_whole_run(make_config, cluster):

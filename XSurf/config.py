@@ -98,7 +98,8 @@ DEFAULT_RATTLE_LAYERS = 2      # outer layers per face that are rattled (at most
 #   estimated in the results from the slope of the fit (output.text).
 BULK_REFERENCES = ("oriented", "primitive")
 DEFAULT_BULK_REFERENCE = "oriented"
-DEFAULT_MAX_RESTARTS = 20      # restarts of a calculation stopped by max_seconds (the user's true_restart.sh)
+DEFAULT_MAX_RESTARTS = 10      # restarts after max_seconds (user, 2026-12-17; was 20, the user's true_restart.sh):
+                               # ~20 h of one calculation with 2-hour jobs
 
 
 class ConfigError(ValueError):
@@ -335,8 +336,12 @@ REQUIRED = ("structure", "pseudo_dir", "pseudos", "dual", "spin", "ecutwfc", "kp
             "surface", "convergence", "outdir", "cluster")
 
 
-def load_config(path):
+def load_config(path, check_pseudos=True):
     """Read a YAML file and return a Config.
+
+    check_pseudos=False skips the one check on files outside the YAML (that
+    each pseudopotential exists): "XSurf plot" (cli.cmd_plot) reads only the
+    outputs, so it works on any machine, without the UPF files (user, 2026-12-17).
 
     Checks only that the needed entries are there (REQUIRED, surface.miller,
     the two sweeps, a pseudopotential file per element, a known spin) and that
@@ -361,7 +366,7 @@ def load_config(path):
     pseudos = _given(data["pseudos"])
     _need(pseudos, elements, "pseudos")
     for element in elements:
-        if not (pseudo_dir / pseudos[element]).is_file():
+        if check_pseudos and not (pseudo_dir / pseudos[element]).is_file():
             raise ConfigError(f"pseudos.{element}: file not found: {pseudo_dir / pseudos[element]}")
 
     if data["spin"] not in SPIN:

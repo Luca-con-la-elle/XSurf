@@ -36,17 +36,16 @@ def test_results_file(make_config, cluster):
             "top/bottom asymmetry of the spacings: 0.000 %",
             "ecutrho = 200 Ry (dual = 4, your choice)", "note: Au.upf: ?; no suggested cutoffs",
             "slab 1x1 8 8 1, oriented bulk 8 8 8", "P = 0.30 kbar   (~0 if a is the equilibrium",
-            "tolerance: 0.5 meV/A^2 on sigma (layers: vs sigma(last) and fit N..last; vacuum: spread)", "qe settings: system: degauss = 0.01"):
+            "tolerance: 0.5 meV/A^2 on sigma (layers and vacuum: every slab from N* on within it of sigma(last))", "qe settings: system: degauss = 0.01"):
         assert expected in text, expected
     assert "Supercell" not in text and "NOT equivalent" not in text
-    # the layer table: one row per slab, the chosen one marked, the fit from
-    # N* (exact: the model is linear there), the model's relaxation energy
-    # (20 meV per surface atom = 2.775 meV/A^2) and Dd12 = -2 %
+    # the layer table: one row per slab, the chosen one marked, the model's
+    # relaxation energy (20 meV per surface atom = 2.775 meV/A^2) and Dd12 = -2 %
+    # (no columns of the fit N..last since 2026-12-17: the rule is on sigma only)
     rows = [line for line in text.split("== Layer sweep")[1].split("E_relax:")[0].splitlines()
             if line.strip()[:1].isdigit()]
     assert len(rows) == 7 and rows[3].endswith(" <")
-    assert all(row.split()[9] == "2.775" and row.split()[10] == "-2.00" for row in rows)
-    assert rows[3].split()[7:9] == ["48.556", "0.000"]
+    assert all(row.split()[7] == "2.775" and row.split()[8] == "-2.00" for row in rows)
 
 
 def test_results_file_with_reconstruction(make_config, cluster):

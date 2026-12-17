@@ -42,7 +42,7 @@ convergence:                       # R
     start: 8.0                     #    Angstrom; the layer sweep uses the middle value
     step: 2.0
     nstep: 4
-  sigma_meV_A2: 3.0                # O  tolerance on sigma, meV/A^2 (layers: vs sigma(last) and fit N..last)
+  sigma_meV_A2: 3.0                # O  tolerance on sigma, meV/A^2 (every slab from N* on within it of sigma(last))
   max_extra: 10                    # O  points that may be added to a sweep
 
 thresholds:                        # O  pw.x thresholds (defaults shown)
@@ -76,7 +76,7 @@ qe:                                # O  any pw.x setting, by namelist, as it is 
 
 run_dir:                           # O  parent of the run folder; default: folder of this file
 outdir:                            # R  pw.x's files, e.g. $SCRATCH/xsurf; never removed by XSurf
-max_restarts: 20                   # O  restarts of a calculation stopped by max_seconds (restart_mode = 'restart')
+max_restarts: 10                   # O  restarts after max_seconds (restart_mode = 'restart'), ~20 h with 2-hour jobs
 
 # R  the whole job script. The pw.x line must read $XSURF_NAME.pwi and write
 #    $XSURF_NAME.pwo; no --job-name, --chdir, --array, --output, --error.

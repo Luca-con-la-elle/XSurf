@@ -19,7 +19,9 @@ before "DONE" in the log), as in XBulk. Plain text, for a person to read:
      against the 1x1 one at the same layers (reconstruction?), the space
      groups of the ideal and the relaxed supercell, its structure and
      relaxation; the convergence of a reconstruction is not verified;
-  8. the parameters: k-point grids, ecutwfc, dual with the UPF note,
+  8. the plots (plots.write: their folder and number, or why not made) and the
+     cost (cost_lines: elapsed, running and compute time per phase, as XBulk);
+  9. the parameters: k-point grids, ecutwfc, dual with the UPF note,
      tolerance, thresholds, the energy and pressure of the bulk reference
      (oriented or primitive cell, surface.bulk_reference; bulk_label).
 
@@ -35,10 +37,11 @@ from pathlib import Path
 import numpy as np
 import spglib
 
+from . import log as run_log
 from .kpoints import spacings
+from .parser import run_interval
 from .slab import build_slab, face_exchange, orient, repeat, terminations
-from .convergence import deviation
-from .surface import EV_PER_A2_IN_J_PER_M2, boettger, relaxation, tail_fits
+from .surface import EV_PER_A2_IN_J_PER_M2, boettger, relaxation
 
 # Usual ecutrho / ecutwfc per kind of pseudopotential (UPF pseudo_type), as XBulk.
 USUAL_DUAL = {"NC": "4", "SL": "4", "US": "8-12", "PAW": "8-12"}
@@ -215,7 +218,87 @@ def code_version():
     return f"{text}, git {branch} {commit}" + (", uncommitted changes" if dirty else "")
 
 
-def text(config, result):
+def _union(intervals):
+    """Seconds covered by at least one of the intervals [(start, end)]: the
+    time with at least one pw.x run active (parallel runs counted once)."""
+    total, current = 0.0, None
+    for start, end in sorted(intervals):
+        if current is None or start > current[1]:
+            if current is not None:
+                total += (current[1] - current[0]).total_seconds()
+            current = [start, end]
+        else:
+            current[1] = max(current[1], end)
+    if current is not None:
+        total += (current[1] - current[0]).total_seconds()
+    return total
+
+
+def cost_lines(config, log_path=None):
+    """The cost of the run, per phase and in all (user, 2026-12-17: the
+    calculations of a phase run in parallel, so its time is not the sum):
+      elapsed  first SUBMIT of the phase (log.times) -> end of its last pw.x
+               run: the time to solution, queue included;
+      running  the union of the [start, end] of its pw.x runs (parser.run_interval;
+               every .pwo and .part<k>.pwo is one run): time with one running;
+      compute  the sum of the pw.x runs: what the allocation pays (x the GPUs or
+               cores the job script asks for).
+    The run's line: elapsed from the first RUN START. Used by text."""
+    folder = Path(config.run_folder)
+    started, submits = run_log.times(config.prefix, log_path)
+    phases = {}                            # phase -> [(start, end)], calculations, parts
+    approximate = False
+    for pwo in folder.glob("*/*/*.pwo"):
+        phase = pwo.parent.parent.name
+        begin, end, approx = run_interval(pwo)
+        if begin is None:
+            continue
+        approximate |= approx
+        runs, calcs, parts = phases.setdefault(phase, ([], set(), [0]))
+        runs.append((begin, end))
+        calcs.add(pwo.parent.name)
+        parts[0] += ".part" in pwo.name
+    if not phases:
+        return []
+    order = sorted(phases, key=lambda ph: min(s for s, _ in phases[ph][0]))
+    hours = lambda seconds: f"{seconds / 3600:8.2f}"         # noqa: E731
+    out = ["", "== Cost (time of the pw.x runs, hours) ==",
+           f"{'phase':14s} {'calcs':>5s} {'restarts':>8s} {'elapsed':>8s} {'running':>8s} "
+           f"{'compute':>8s}"]
+    every = []
+    for phase in order:
+        runs, calcs, parts = phases[phase]
+        every += runs
+        last = max(e for _, e in runs)
+        first = submits.get(phase, min(s for s, _ in runs))
+        out.append(f"{phase:14s} {len(calcs):5d} {parts[0]:8d} "
+                   f"{hours((last - first).total_seconds())} {hours(_union(runs))} "
+                   f"{hours(sum((e - s).total_seconds() for s, e in runs))}")
+    last = max(e for _, e in every)
+    first = started or min(s for s, _ in every)
+    out.append(f"{'run':14s} {sum(len(phases[p][1]) for p in order):5d} "
+               f"{sum(phases[p][2][0] for p in order):8d} "
+               f"{hours((last - first).total_seconds())} {hours(_union(every))} "
+               f"{hours(sum((e - s).total_seconds() for s, e in every))}")
+    out.append("elapsed: first submission -> last end (queue included; the run: from RUN "
+               "START, pauses after a FAILED too); running: at least one pw.x run active; "
+               "compute: sum of the runs (x the resources of your job script)")
+    if approximate:
+        out.append("~ some run has no end stamp (killed or still running): it ends at the "
+                   "time its output was last written")
+    return out
+
+
+def plots_line(made):
+    """One line on the plots: their folder and how many, or why not made."""
+    if isinstance(made, str):
+        return f"plots: {made}"
+    if not made:
+        return "plots: none (no complete sweep or fit)"
+    return f"plots: {Path(made[0]).parent}  ({len(made)} files)"
+
+
+def text(config, result, plots=None):
     """The text of the results file (see the module docstring). Used by write."""
     surface = config.surface
     oriented = orient(config.structure, surface.miller)
@@ -289,13 +372,11 @@ def text(config, result):
     # 4. the layer sweep
     points = result.layer_points
     sigma_b = boettger([p.n_atoms for p in points], [p.energy for p in points], area)
-    fits = tail_fits([p.n_atoms for p in points], [p.energy for p in points], area)
-    sigmas = [p.sigma for p in points]
     add(f"\n== Layer sweep (vacuum {result.layer_vacuum:g} A) ==")
     add(f"{'N':>3s} {'atoms':>5s} {'E (eV)':>16s} {'sigma meV/A^2':>13s} {'J/m^2':>7s}"
-        f" {'meV/atom':>9s} {'Boettger':>9s} {'fit N..':>8s} {'dev':>7s} {'E_relax':>8s}"
+        f" {'meV/atom':>9s} {'Boettger':>9s} {'E_relax':>8s}"
         f" {'Dd12 %':>7s} {'Dd23 %':>7s}")
-    for i, (p, b, reference) in enumerate(zip(points, sigma_b, fits)):
+    for p, b in zip(points, sigma_b):
         planes = relaxation(ideal_slab(config, oriented, p), p.relaxed).planes
         d12 = f"{planes[0].spacing_change:+7.2f}" if len(planes) > 1 and \
             planes[0].spacing_change is not None else f"{'-':>7s}"
@@ -304,15 +385,9 @@ def text(config, result):
         boett = f"{b * 1000:9.3f}" if b is not None else f"{'-':>9s}"
         relax = f"{p.relaxation * 1000:8.3f}" if p.relaxation is not None else f"{'-':>8s}"
         mark = " <" if p.layers == final.layers else ""
-        fitted = f"{reference * 1000:8.3f}" if reference is not None else f"{'-':>8s}"
-        dev = deviation(sigmas, reference, i)
-        dev = f"{dev * 1000:7.3f}" if dev is not None else f"{'-':>7s}"
         add(f"{p.layers:3d} {p.n_atoms:5d} {p.energy:16.6f} {p.sigma * 1000:13.3f}"
             f" {p.sigma * EV_PER_A2_IN_J_PER_M2:7.4f} {p.per_atom:9.2f} {boett}"
-            f" {fitted} {dev} {relax} {d12} {d23}{mark}")
-    add("fit N..: sigma of the fit through the slabs from N to the last one (at least 4 slabs); dev: the largest"
-        " distance of a slab from N on to sigma(last) or to fit N.. (the rule: dev < tolerance,"
-        " with at least 3 slabs after N)")
+            f" {relax} {d12} {d23}{mark}")
     add("E_relax: (E_first - E_final) / 2A, meV/A^2, only for relaxes from the ideal slab")
 
     # 5. the vacuum sweep and the recheck
@@ -386,7 +461,7 @@ def text(config, result):
     if config.surface.bulk_reference == "primitive":
         add("  note: eps_bulk from the primitive cell with your grid (bulk_reference primitive): "
             "its k-point error does not cancel with the slabs'; the drift per layer is above")
-    add(f"tolerance: {tol:g} meV/A^2 on sigma (layers: vs sigma(last) and fit N..last; vacuum: spread);  "
+    add(f"tolerance: {tol:g} meV/A^2 on sigma (layers and vacuum: every slab from N* on within it of sigma(last));  "
         f"max_extra = {config.max_extra}")
     add("pw.x thresholds: " + "; ".join(
         f"{group}: " + ", ".join(f"{k} = {v:g}" for k, v in values.items())
@@ -395,6 +470,10 @@ def text(config, result):
         add("qe settings: " + "; ".join(
             f"{namelist}: " + ", ".join(f"{k} = {v}" for k, v in values.items())
             for namelist, values in config.qe.items()))
+    # the plots and the cost (both after everything else: they describe the run)
+    add("")
+    add(plots_line(plots) if plots is not None else "plots: XSurf plot <file>.yaml")
+    out.extend(cost_lines(config))
     return "\n".join(out) + "\n"
 
 
@@ -403,9 +482,9 @@ def results_path(config):
     return config.run_folder / f"{config.prefix}_results.txt"
 
 
-def write(config, result):
+def write(config, result, plots=None):
     """Write the results file and return its path. Used by workflow.advance."""
     path = results_path(config)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text(config, result))
+    path.write_text(text(config, result, plots))
     return path

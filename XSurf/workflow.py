@@ -18,7 +18,7 @@ The sequence (PLAN.md, section 2):
   2. vacuum sweep at the chosen N*, each relax from the relaxed (N*, V_ref)  2_vacuum
      (each sweep: the surface energy sigma in meV/A^2 within sigma_meV_A2;
      the layers: every slab from N* on within the tolerance of sigma(last)
-     and of the fit through N*..last, convergence.converged_against;
+     (convergence.converged_index; the fit through N*..last only reported);
      the vacuum: convergence.converged_index;
      a point added with the same step while none is converged, at most max_extra)
   3. recheck: (N_max, V*) against (N*, V*); lost -> the layer sweep again at
@@ -62,7 +62,13 @@ density and wavefunctions in outdir.
 Each calculation lives in <run folder>/<phase>/<name>/ (<name>.pwi, <name>.pwo),
 its pw.x outdir in <outdir>/<prefix>/<phase>/<name>/ (never removed);
 <name> is qe_input.calculation_name. Every event goes to the global log (log.Log).
-Used by daemon.beat (advance).
+
+Records (2026-12-17, as XBulk): every complete group adds a Record (a sweep with
+its points and status; the converged slabs of the Fiorentini-Methfessel
+fit); a group with anything missing adds nothing, so the plots (plots.write)
+never mix done and pending slabs. Replay(dry=True) reads only the files: no
+squeue, no log, no submission ("XSurf plot", cli.cmd_plot).
+Used by daemon.beat (advance) and cli.cmd_plot.
 """
 
 import subprocess
@@ -70,17 +76,31 @@ from dataclasses import dataclass, replace
 
 import numpy as np
 
-from . import output, slurm
-from .convergence import converged_against, converged_index, next_step
+from . import output, plots, slurm
+from .convergence import converged_index, next_step
 from .parser import read_output
 from .qe_input import calculation_name, pw_input
 from .slab import (build_slab, kpoint_grids, orient, oriented_bulk, rattle, repeat,
                    symmetric_layers)
 from .structure import build_atoms
-from .surface import fit, per_surface_atom, surface_energy, tail_fits
+from .surface import fit, per_surface_atom, surface_energy
 
 # Most passes of the recheck (step 3) before the run stops.
 MAX_PASSES = 3
+
+
+@dataclass(frozen=True)
+class Record:
+    """A complete group of slabs, for the plots (plots.write).
+    kind: "layers_sigma" or "vacuum_sigma" (a sweep: points, chosen index or
+    None while it extends, tolerance meV/A^2), or "layers_fit" (the converged
+    slabs and surface.fit through them)."""
+    phase: str
+    kind: str
+    points: tuple                  # Point, in sweep order
+    chosen: int | None = None
+    tolerance: float | None = None
+    fit: object = None
 
 
 class Wait(Exception):
@@ -182,9 +202,12 @@ class Replay:
     config: config.Config; log: log.Log; states: slurm.queue() of this beat;
     run: subprocess.run (the tests give a fake cluster)."""
 
-    def __init__(self, config, log, states, run=subprocess.run):
+    def __init__(self, config, log, states, run=subprocess.run, dry=False):
         self.config, self.log, self.states, self.run = config, log, states, run
         self.folder = config.run_folder
+        self.dry = dry                 # read only (XSurf plot): no squeue, log, submission
+        self.records = []              # complete groups, for plots.write (Record)
+        self.pending = None            # dry: (phase, done, of) where the walk stopped
         surface = config.surface
         self.oriented = orient(config.structure, surface.miller)
         self.bulk_atoms = oriented_bulk(self.oriented)
@@ -217,6 +240,8 @@ class Replay:
         1 + max_extra submissions), with each calculation in its own phase
         folder: the missing ones are submitted as one job array per phase.
         A calculation stopped by max_seconds is restarted (module docstring)."""
+        if self.dry:
+            return self._read_only(calcs)
         prefix = self.config.prefix
         outputs, missing, waiting = {}, [], False
         restarts = set()                   # keys of the calculations to restart
@@ -269,6 +294,21 @@ class Replay:
             self._submit(missing, restarts)
             waiting = True
         if waiting:
+            raise Wait
+        return [outputs[(c.phase, c.name)] for c in calcs]
+
+    def _read_only(self, calcs):
+        """group for a dry replay: the outputs if every calculation has a good
+        .pwo, otherwise Wait (self.pending says where). Nothing is written."""
+        outputs = {}
+        for calc in calcs:
+            pwo = self.folder / calc.phase / calc.name / f"{calc.name}.pwo"
+            output = read_output(pwo, calc.kind) if pwo.exists() else None
+            if output is not None and output.ok:
+                outputs[(calc.phase, calc.name)] = output
+        keys = {(c.phase, c.name) for c in calcs}
+        if len(outputs) < len(keys):
+            self.pending = (calcs[0].phase, len(outputs), len(keys))
             raise Wait
         return [outputs[(c.phase, c.name)] for c in calcs]
 
@@ -390,12 +430,10 @@ class Replay:
     def sweep(self, phase, parameter, fixed, start, supercell=(1, 1)):
         """A convergence sweep of `parameter` ("layers" or "vacuum") from `start`,
         the other one `fixed`, with the step and nstep of the input. Returns
-        (points, index of the chosen one). The rule, on sigma in meV/A^2 with
-        tolerance config.Config.sigma_tol: for the layers
-        convergence.converged_against (every slab from N on within the
-        tolerance of sigma(last) and of the fit through N..last,
-        surface.tail_fits, user 2026-12-16); for the vacuum
-        convergence.converged_index on the direct sigma (the fit is in N only)."""
+        (points, index of the chosen one). The rule, for both, on the direct
+        sigma in meV/A^2 with tolerance config.Config.sigma_tol:
+        convergence.converged_index (every slab from N on within the tolerance
+        of sigma(last); user, 2026-12-17: the fit is only reported)."""
         config = self.config
         sweep = replace(config.layers if parameter == "layers" else config.vacuum, start=start)
         n_initial = n = sweep.nstep + 1
@@ -407,14 +445,14 @@ class Replay:
                 calcs = [self.calc(phase, fixed, v, supercell) for v in values]
             points = self.points(calcs)
             sigmas = [p.sigma * 1000 for p in points]
-            if parameter == "layers":
-                area = self.area * supercell[0] * supercell[1]
-                fits = [None if s is None else s * 1000 for s in
-                        tail_fits([p.n_atoms for p in points], [p.energy for p in points], area)]
-                index = converged_against(sigmas, fits, config.sigma_tol)
-            else:
-                index = converged_index([sigmas], [config.sigma_tol])
+            index = converged_index([sigmas], [config.sigma_tol])
             action, detail = next_step(index, n, n_initial, config.max_extra)
+            # one record per sweep: the last complete iteration replaces the others
+            kind = f"{parameter}_sigma"
+            self.records = [r for r in self.records if (r.phase, r.kind) != (phase, kind)]
+            self.records.append(Record(phase, kind, tuple(points),
+                                       detail if action == "done" else None,
+                                       tolerance=config.sigma_tol))
             if action == "done":
                 return points, detail
             if action == "failed":
@@ -456,6 +494,8 @@ class Replay:
         converged = layer_points[i:]
         slab_fit = fit([p.n_atoms for p in converged], [p.energy for p in converged],
                        self.area)
+        self.records.append(Record(layer_points[i].phase, "layers_fit", tuple(converged),
+                                   fit=slab_fit))
 
         # 4. the supercell: detection only (user, 2026-12-16; the old step 5, a
         # convergence in the supercell, was removed: each N relaxed into another
@@ -499,6 +539,10 @@ def advance(config, log, states, run=subprocess.run):
     except Failed as failure:
         log.run_event(config, f"FAILED {failure}")
         return "failed", str(failure)
-    path = output.write(config, result)              # before DONE: a failure here is retried
+    try:
+        made = plots.write(config, replay.records, replay.oriented)
+    except Exception as error:                       # a plot never blocks DONE
+        made = f"not made ({type(error).__name__}: {error})"
+    path = output.write(config, result, made)        # before DONE: a failure here is retried
     log.run_event(config, f"DONE {path}")
     return "done", result

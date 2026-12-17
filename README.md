@@ -95,13 +95,11 @@ Choose `termination` here when there is more than one (compounds, hcp(10-10), ..
 - σ itself is converged, in meV/Å², with the tolerance `sigma_meV_A2` (default 3 meV/Å², ≈ 7 %
   of σ of Au: few layers on purpose; σ oscillates with the number of layers, so a tolerance
   below ~1 meV/Å² may never converge: docs/surface_energy.md, section 6).
-- **Layers**: N is chosen when at least 3 slabs come after it and every slab from N to the last
-  is within the tolerance of both σ(last), the thickest slab, and the fit
-  (Fiorentini–Methfessel) through the slabs N..last (at least 4), the best estimate of σ. The layer table
-  of the results shows both: `fit N..` and `dev` (the largest distance; N passes when
-  `dev` < tolerance). The fit through every slab is not used: the thin slabs would bias it.
-- **Vacuum**: a point is converged when at least 3 later points have been computed and all of
-  them agree within the tolerance (largest − smallest of the direct σ).
+- **Layers and vacuum**, one rule (as XBulk): a point is converged when at least 3 later points
+  have been computed and the point and every later one are within the tolerance of the last,
+  most converged one (|σ − σ(last)|, on the direct σ of each slab). The fit
+  (Fiorentini–Methfessel) through the converged slabs N*..last is reported next to σ(N*), with
+  their difference: few slabs after N* make it noisy, and that is for you to judge.
 - Layers first, at the vacuum in the middle of the vacuum sweep; then the vacuum at the chosen
   number of layers, each relax starting from the relaxed slab; then the most converged number
   of layers is computed at the chosen vacuum: if it disagrees, the layers are swept again
@@ -155,8 +153,9 @@ writes `$XSURF_NAME.pwo`; no `--job-name`, `--chdir`, `--array`, `--output`, `--
 `pw.x -nk 1`): they wait little in the queue. A relax that does not finish in time is stopped
 by pw.x at `max_seconds` and **restarted automatically** (relaxes and the scf of the oriented
 bulk) with `restart_mode = 'restart'` from
-the files in its outdir, up to `max_restarts` times (default 20); each stopped part is kept as
-`<name>.part<k>.pwo`, and the log says `SUBMIT <job>_<task> restart <k>`.
+the files in its outdir, up to `max_restarts` times (default 10: ~20 hours with 2-hour jobs);
+each stopped part is kept as `<name>.part<k>.pwo`, and the log says
+`SUBMIT <job>_<task> restart <k>`.
 
 ## 4. Run
 
@@ -165,6 +164,8 @@ XSurf run Au_111.yaml            # start the run (and the daemon, if not running
 XSurf status                     # the daemon and every active run, with its last event
 XSurf status Au_111.yaml -n 40   # the last 40 lines of the log of this run
 XSurf stop Au_111.yaml           # scancel its jobs; XSurf run restarts it
+XSurf plot Au_111.yaml           # the plots of what is complete so far (see section 5)
+XSurf plot Au_111/               # the same from the run folder alone (any machine)
 XSurf daemon status | start | stop
 ```
 
@@ -221,7 +222,24 @@ output, the line of `slurm-<job>_<task>.out` that says why (time limit, memory, 
     lateral displacement, top/bottom asymmetry);
   - the supercell (if asked): its σ against the 1x1 one, RECONSTRUCTION or not, its structure;
   - k-point grids, ecutwfc / ecutrho / dual with what the UPF files suggest, the bulk
-    reference (oriented or primitive: energy, pressure), tolerance, thresholds.
+    reference (oriented or primitive: energy, pressure), tolerance, thresholds;
+  - where the plots are, and the **cost**: per phase and for the run, *elapsed* (first
+    submission → last end, queue included), *running* (at least one pw.x run active: parallel
+    runs counted once) and *compute* (sum of the pw.x runs, × the resources of your job script).
+- **the plots**: `<run_dir>/<prefix>/plots/<prefix>_<phase>_<what>.pdf`: `sigma_vs_N` and
+  `sigma_vs_vacuum` (σ of every relaxed slab, the chosen point, the band σ(last) ± tolerance;
+  also the sweeps done again after a lost recheck), `d_vs_N` and
+  `d_vs_vacuum` (every distance d 1-2, d 2-3, ... from the surface to the middle, in Å,
+  with the bulk distance dashed in gold; not made when the slabs have a single plane), `E_vs_Natoms` (E_slab against the atoms and the
+  Fiorentini–Methfessel line, σ and ε in the legend). σ in J/m². The style of the notebook
+  `Au_Interface/SLAB_Au_111.ipynb`: matplotlib's default look, a grid, references in gold, a
+  legend only for what is not the curve itself; the title says the material, its lattice and
+  the surface ("Au fcc (111)"), from the input. Made at the end of the run and at any time
+  by `XSurf plot file.yaml`, which reads only the files (nothing submitted or logged) and draws
+  only the sweeps whose slabs are ALL relaxed. `plot` works on any machine: it rebuilds the state of the run from its files alone, as the
+  daemon does but without squeue, the log or the UPF files, and it takes the YAML **or the run
+  folder**: `XSurf run` keeps a copy of the input in it (`<prefix>.yaml`), so a run folder copied
+  to your PC is enough (`XSurf plot Au_111/`).
 - **the logs**: `~/.xsurf/xsurf.log`, one line per event of every run, as XBulk's; and the
   same lines of this run only in `<run_dir>/<prefix>/<prefix>.log`, next to its calculations.
 
@@ -229,11 +247,13 @@ The run folder `<run_dir>/<prefix>/`:
 
 ```
 job.sh
+<prefix>.yaml                    the input as used (copied by XSurf run; read by XSurf plot)
 0_bulk/                          the bulk reference (scf): oriented or primitive cell
 1_layers/  2_vacuum/             the two sweeps
 3_check_p1/  3_vacuum_p1/ ...    the recheck (and the sweeps done again, if needed)
 4_super/                         the supercell (and the 1x1 at its N, if not N*)
 <phase>/<name>/<name>.pwi, .pwo  one folder per calculation
+plots/                           the plots (XSurf plot)
 <prefix>_results.txt
 <prefix>.log                     the log of this run
 ```

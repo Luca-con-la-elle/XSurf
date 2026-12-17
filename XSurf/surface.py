@@ -6,7 +6,7 @@ Units: energies in eV, lengths in Angstrom, sigma in eV/Angstrom^2 (meV/A^2
 and J/m^2 for the output, with the constants here).
 
 Who uses this module: workflow.py (surface_energy, per_surface_atom for the
-convergence rule; fit and tail_fits for the rule and the Result) and
+convergence rule; fit for the Result) and
 output.text (boettger, relaxation).
 """
 
@@ -74,22 +74,6 @@ def fit(n_atoms, energies, area):
         slope, intercept = np.polyfit(x, y, 1)
         eps_error = sigma_error = None
     return SlabFit(float(intercept / (2 * area)), float(slope), sigma_error, eps_error, len(x))
-
-
-# Fewest slabs in a fit of tail_fits (user, 2026-12-16): a line through 2-3
-# points follows their oscillation (Au(111): 41.2 meV/A^2 from N = 17-18); 4 is
-# also what convergence.converged_against needs (slab i + at least 3 after it).
-MIN_FIT_POINTS = 4
-
-
-def tail_fits(n_atoms, energies, area, min_points=MIN_FIT_POINTS):
-    """For each slab i of a sweep, the sigma (eV/A^2) of the fit through the
-    slabs i..last: the reference of convergence.converged_against for slab i,
-    and the column "fit N.." of the layer table. None when i..last has fewer
-    than min_points slabs (the last 3 slabs). Used by workflow.Replay.sweep
-    and output.text."""
-    return [fit(n_atoms[i:], energies[i:], area).sigma if len(energies) - i >= min_points
-            else None for i in range(len(energies))]
 
 
 # ------------------------------------------------------------- relaxation (section 8)

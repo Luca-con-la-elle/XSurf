@@ -59,17 +59,16 @@ second round of cluster tests (section 7), filled from prove_XBulk.
   Tolerance on σ itself, `sigma_meV_A2` in meV/Å² (user, 2026-12-15, replacing the per-atom one of
   2026-12-14, which made open faces stricter and needed N* = 14 on Au(111)): the same precision
   for every face. Default **3 meV/Å²** (user: as few layers as possible, supercells and adsorbates
-  multiply the atoms). **Layers: against σ(last) and the fit** (user, 2026-12-16, replacing the
-  growing fits of 2026-12-15): N is converged when ≥ 3 slabs follow and every slab from N to the
-  last is within ±tol of σ(last) AND of the fit through N..last, at least 4 slabs
-  (`surface.MIN_FIT_POINTS`; `convergence.converged_against`;
-  the fit through every slab was rejected: the thin slabs bias it for ever, docs/surface_energy.md,
-  section 6); vacuum: XBulk's spread rule on the direct σ.
-  On the old Au(111) data: 3 → N* = 3, 2 → 3, 1 → 9, 0.5 → 12 (docs/surface_energy.md, section 6).
+  multiply the atoms). **Layers and vacuum: one rule on the formula** (user, 2026-12-17, replacing
+  the rule with σ(last) and the fit N..last of 2026-12-16): a point is converged when ≥ 3 points
+  follow and every point from it on is within ±tol of σ(last) (`convergence.converged_index`, as
+  XBulk); the fit of Fiorentini–Methfessel through the converged slabs N*..last is only reported
+  with its difference from σ(N*) (its noise with few slabs after N* is the user's to judge; the
+  fit through every slab was rejected: the thin slabs bias it, docs/surface_energy.md, section 6).
+  On the old Au(111) data: 3 → N* = 3, 2 → 3, 1 → 9 (last 12).
 - No dipole correction by default (symmetric slabs); a note for polar or asymmetric slabs.
-- **Decisions of 2026-12-16** (user): the fit stays in the layer rule, now as a REFERENCE
-  (σ of every slab from N on compared with σ_fit(N..last) and σ(last), above), to be tested on the
-  cluster (production slabs should stay ≲ 10 layers); slabs whose two faces differ (hcp(10-10) with odd N) and their
+- **Decisions of 2026-12-16** (user; the fit left the rule on 2026-12-17, above): the fit stayed in
+  the layer rule as a REFERENCE, to be tested on the cluster (production slabs should stay ≲ 10 layers); slabs whose two faces differ (hcp(10-10) with odd N) and their
   oscillation of σ are accepted (hence the larger tolerance than in the bulk); the vacuum of a
   relax started from a relaxed slab (thickness + vacuum, a few 0.01 Å off) is fine; the rattle
   stays in Å, the symmetric copy on the two faces is not essential; the bulk reference may be the
@@ -86,8 +85,8 @@ second round of cluster tests (section 7), filled from prove_XBulk.
 | 4 | `4_super` | only with a supercell, DETECTION only (user, 2026-12-16): N4 = the first N ≥ N* whose faces are images through an involution (`slab.symmetric_layers`); NxM from the relaxed 1x1 (N4, V*), the 2 outer layers of each face rattled as images of each other (`slab.rattle`, `slab.face_involution`), relax; σ against the 1x1 at (N4, V*) |
 
 - Each sweep: the relaxed σ (meV/Å²) of each point with XBulk's convergence rule
-  (`convergence.converged_index`, generalized to a list of (values, tolerance)); the layer sweep
-  with `convergence.converged_against` (+ `surface.tail_fits`). The recheck, the supercell
+  (`convergence.converged_index`, generalized to a list of (values, tolerance)), for the layers
+  and the vacuum alike (user, 2026-12-17). The recheck, the supercell
   delta and its check compare σ in meV/Å² with the same tolerance.
 - **Each slab computed once**: a slab is (layers, vacuum, supercell); the first phase that asks for
   it computes it, later phases reuse it (`workflow.Replay.calc`): the point V_ref of the vacuum
@@ -123,8 +122,8 @@ second round of cluster tests (section 7), filled from prove_XBulk.
   1 GPU, `-nk 1`) wait little in the queue; a relax (or the scf of the bulk reference, user
   2026-12-15) stopped by max_seconds is submitted again,
   same input with `restart_mode = 'restart'`, same outdir; stopped parts kept as
-  `<name>.part<k>.pwo`; at most `max_restarts` (20) per "XSurf run" (`log.Log.restarts`), then
-  FAILED, and a new "XSurf run" goes on from where the relax is. Restarts do not count in the
+  `<name>.part<k>.pwo`; at most `max_restarts` (10, user 2026-12-17; was 20) per "XSurf run"
+  (`log.Log.restarts`), then FAILED, and a new "XSurf run" goes on from where the relax is. Restarts do not count in the
   1 + max_extra submissions from scratch. With disk_io = 'low' pw.x leaves in outdir
   what the restart needs (the user's experience, 2026-12-15).
 - **Relax**: every atom free, fixed cell. The relaxation energy (E_first − E_final)/(2A) comes for
@@ -152,7 +151,7 @@ surface:
 convergence:
   layers: {start: 3, step: 1, nstep: 5}     # start >= 1 (AAA or ABAB stackings)
   vacuum: {start: 8, step: 2, nstep: 4}       # Angstrom
-  sigma_meV_A2: 3.0            # tolerance on sigma, meV/A^2 (layers: vs sigma(last) and fit N..last)
+  sigma_meV_A2: 3.0            # tolerance on sigma, meV/A^2 (every slab from N* on within it of sigma(last))
   max_extra: 10
 thresholds: / qe: / run_dir: / outdir: / cluster:              # as XBulk
 ```
@@ -177,6 +176,20 @@ No bulk modulus (removed by the user, 2026-12-15): σ does not need it; the pres
 reference (≈ 0 if the lattice parameter is the equilibrium one of these settings) is in the results.
 
 ## 4. Outputs
+
+**Plots** (user, 2026-12-17, as XBulk): `plots.py`, `<run>/plots/<prefix>_<phase>_<what>.pdf`,
+`sigma_vs_N`, `sigma_vs_vacuum`, `d_vs_N`, `d_vs_vacuum` (every distance d i-(i+1)
+to the middle, in Å, bulk distance in gold, by `surface.relaxation` against `output.ideal_slab`),
+`E_vs_Natoms` (Fiorentini–Methfessel, σ and ε in the legend); σ in J/m²; style of the notebook
+`Au_Interface/SLAB_Au_111.ipynb` (user 2026-12-17: default matplotlib, plot + scatter in one
+colour, grid, gold references, legend only when needed, no insets; title = material, lattice
+and surface, `plots.figure_title`), from `workflow.Record`s of complete groups only (never a plot with pending slabs);
+made by `workflow.advance` before the results file and by `XSurf plot` (`cli.cmd_plot`, a
+read-only replay, from the YAML or the run folder alone (`cli.plot_config`: the copy
+  `<prefix>.yaml` that `XSurf run` keeps there, `cli.input_copy`; no UPF check,
+  `config.load_config(check_pseudos=False)`; user 2026-12-17: any machine) `workflow.Replay(dry=True)`). **Cost** in the results file
+(`output.cost_lines`): elapsed / running (union of the parallel pw.x runs) / compute (sum) per
+phase, from pw.x's stamps (`parser.run_interval`) and the first SUBMIT (`log.times`).
 
 `<run>/<prefix>_results.txt` (and the logs: `~/.xsurf/xsurf.log`, `<run>/<prefix>.log`):
 - the slab: u, v, the checks, planes and stacking, termination, symmetric / polar notes;
@@ -207,7 +220,7 @@ form (interfaces, dissociations).
 | module | origin | does |
 |---|---|---|
 | `slurm.py`, `log.py`, `daemon.py` | XBulk, renamed (`$XSURF_NAME`, jobs `XS_`, `~/.xsurf/`) | job arrays, squeue, the global log and the run logs, the daemon |
-| `cli.py` | XBulk + `show` | `XSurf show / run / stop / status / daemon` |
+| `cli.py` | XBulk + `show` | `XSurf show / run / stop / status / plot / daemon` |
 | `lattice.py`, `kpoints.py` | XBulk | conventional and primitive cells, k-grid symmetry |
 | `parser.py` | XBulk, scf + relax, + first scf energy | pw.x output (pressure required only for the bulk scf) |
 | `qe_input.py` | XBulk, scf + relax only | pw.x input |
@@ -216,9 +229,10 @@ form (interfaces, dissociations).
 | `slab.py` | new | Miller → primitive indices → extended Euclid → Gauss → planes, stacking, terminations → N layers + vacuum; oriented bulk; supercell; symmetric rattle (orbits of the face exchange); k-grids; `check_slab`; `report` |
 | `surface.py` | new, pure functions | σ direct, Boettger, fit; relaxation analysis |
 | `workflow.py` | new on XBulk's `Replay` | the steps of section 2: `Replay.bulk / calc / start / points / sweep / walk`, `advance`, `recentre` |
-| `output.py` | new on XBulk's | the results file |
+| `output.py` | new on XBulk's | the results file (with the cost) |
+| `plots.py` | new, as XBulk's | the plots of every complete sweep and fit (`<run>/plots/`) |
 
-`pyproject.toml`: numpy, scipy, pyyaml, ase (3.29-3.30), spglib (2.x), pytest.
+`pyproject.toml`: numpy, scipy, pyyaml, ase (3.29-3.30), spglib (2.x), matplotlib, pytest.
 
 ## 6. Known limits
 

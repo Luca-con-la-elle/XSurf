@@ -43,6 +43,10 @@ its modules copied and adapted (do not import from XBulk, do not change XBulk fr
   `surface.tail_fits`, replacing converged_with_fit / growing_fits); the fit through EVERY slab was
   rejected (thin slabs bias it for ever: 31 slabs or never on an exponential model). Layer table:
   columns `fit N..` and `dev`. Vacuum unchanged (spread). 308 tests, awaiting the user's commit.
+  REPLACED 2026-12-17 (user): one rule for layers and vacuum, as XBulk, every point from N on within
+  tol of the LAST (`convergence.converged_index`, |x − x_last| < tol, not the spread); the fit N*..last
+  only reported; `converged_against`, `deviation`, `surface.tail_fits` and the columns `fit N..`/`dev`
+  removed. XBulk's rule changed the same way.
 - 2026-12-16: the user wants the layer rule TESTED on the cluster (production slabs
   ≲ 10 layers); asymmetric faces (odd N of hcp(10-10)), the recentred vacuum and a rattle in Å
   without strict face symmetry are accepted (PLAN.md section 1). Second round of cluster tests
@@ -66,6 +70,11 @@ its modules copied and adapted (do not import from XBulk, do not change XBulk fr
 - 2026-12-16 (night): the empty `&FCP` and `&RISM` that ASE writes are removed from every pw.x input (`qe_input._drop_unused_namelists`; unknown to pw.x before 7.1, never used; the same in XBulk and XSurf). Awaiting the user's commit.
 - 2026-12-16 (night): the version of XSurf in the results file (`output.code_version`, as XBulk's). Awaiting the user's commit.
 - 2026-12-16 (night): `XSurf/__init__.py` sets OPENBLAS/MKL/OMP_NUM_THREADS = 1 for the package itself (OpenBLAS could not allocate its per-core buffers on the login node of a CPU cluster: every command stopped); `slurm.job_environment` removes them (and the mark XSURF_SET_THREADS) from sbatch's environment, so the jobs never see them. Awaiting the user's commit.
+- 2026-12-17: plots (`plots.py`, `<run>/plots/<prefix>_<phase>_<what>.pdf (e.g. E_vs_V, sigma_vs_N)`: layers / vacuum sigma and
+  interlayer, layers_fit; from `workflow.Record`s of complete groups only; `XSurf plot <yaml | run folder>` (the run folder holds `<prefix>.yaml`, copied by `run`; no UPF check) = read-only
+  replay, `Replay(dry=True)`), the cost in the results file (`output.cost_lines`), `max_restarts`
+  default 10 (electron_maxstep / nstep keep pw.x's meaning, per job: user), as XBulk.
+  Awaiting the user's commit.
 - Jobs: 1 GPU, 8 CPUs, `pw.x -nk 1`, 2 hours (the user's practice): restarts do the rest.
 - The global log is ~/.xsurf/xsurf.log ($XSURF_HOME in the tests); job script variable $XSURF_NAME.
 
@@ -73,8 +82,9 @@ its modules copied and adapted (do not import from XBulk, do not change XBulk fr
 - No checks of the input beyond "everything needed is there" and the k-grid symmetry. The checks of
   the generated slab (slab.check_slab) are not input checks: a failure is a bug of XSurf.
 - `cluster:` is the whole job script; XSurf adds 2 lines ($XSURF_NAME) and sbatch options.
-- Only outputs: `<run>/<prefix>_results.txt`, the global log `~/.xsurf/xsurf.log` and the run's
-  log `<run>/<prefix>.log` (the same lines, written by log.Log.write; user 2026-12-15).
+- Only outputs: `<run>/<prefix>_results.txt`, the global log `~/.xsurf/xsurf.log`, the run's
+  log `<run>/<prefix>.log` (the same lines, written by log.Log.write; user 2026-12-15) and,
+  since 2026-12-17 (user), the plots in `<run>/plots/`.
 - SLURM states from `squeue` only (never sacct). No state file, no locks, no mails, no retries yet.
 - `qe` in the input shows every key of XBulk's `qe` (except `cell`): the user wants to touch them.
 - Slab: ASE + spglib, NO pymatgen (user, 2026-12-14); planes counted by XSurf; 2D cell
@@ -82,7 +92,7 @@ its modules copied and adapted (do not import from XBulk, do not change XBulk fr
   every atom free.
 
 ## Conventions
-- Python >= 3.10; numpy, scipy, pyyaml, ase, spglib, pytest.
+- Python >= 3.10; numpy, scipy, pyyaml, ase, spglib, matplotlib, pytest.
 - Internal units: Angstrom and eV; ecutwfc, ecutrho, degauss in Ry; σ in meV/Å² (and J/m² in output).
 - Miller indices on the conventional cell of `structure` (XBulk's lattice.py); hex also 4 indices.
 - Cells: `ibrav = 0` + `CELL_PARAMETERS angstrom`; slab c perpendicular to the surface.
@@ -98,6 +108,7 @@ its modules copied and adapted (do not import from XBulk, do not change XBulk fr
 - Tests: `pytest` (from the XSurf folder).
 - `XSurf show file.yaml [--layers N] [--vacuum V] [--xyz slab.xyz]`: the slab, without submitting.
 - Runs: `XSurf run file.yaml`, `XSurf status [file.yaml] [-n N]`, `XSurf stop file.yaml`,
+  `XSurf plot file.yaml`,
   `XSurf daemon start|stop|status|beat` (also `python -m XSurf ...`). Tests never start a real daemon
   (`conftest.FakePopen`). The XSurf daemon (~/.xsurf) runs next to XBulk's (~/.xbulk).
 - No cron on leonardo (`crontab` and `scrontab` disabled, 2026-12-16): after a reboot of the

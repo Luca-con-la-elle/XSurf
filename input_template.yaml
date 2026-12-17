@@ -409,18 +409,13 @@ surface:
 #     sigma = (E_slab - N_atoms eps_bulk) / (2 A)
 # E_slab the relaxed energy, eps_bulk the energy per atom of the bulk reference,
 # A the area of the surface cell, 2 faces.
-# The LAYERS (user, 2026-12-16): N is converged when at least 3 slabs come after
-# it and EVERY slab from N to the last is within the tolerance of both
-#   - sigma(last), the thickest slab computed, and
-#   - the fit E = N_atoms eps + 2 A sigma (Fiorentini-Methfessel) through the
-#     slabs N..last (the slabs declared converged: the thin ones would bias it),
-#     always at least 4 slabs (N and the 3 after it).
-# (+-tolerance around each: two slabs may differ by up to 2 x tolerance.)
-# The results file shows, per N, the fit N..last and "dev", the largest of those
-# distances: N is converged when dev < tolerance.
-# The VACUUM (as XBulk): a point is converged when at least 3 later points have
-# been computed and the point and ALL later ones agree within the tolerance
-# (largest - smallest), on the direct sigma.
+# The LAYERS and the VACUUM, one rule (as XBulk; user, 2026-12-17): a point is
+# converged when at least 3 later points have been computed and the point and
+# ALL later ones are within the tolerance of the last, most converged one:
+# |sigma_j - sigma_last| < tolerance, on the direct sigma (the formula).
+# The fit E = N_atoms eps + 2 A sigma (Fiorentini-Methfessel) through the
+# converged slabs N*..last is only reported, with its difference from sigma(N*):
+# with few slabs after N* it is noisy, the user's to judge.
 # The first converged point is chosen (N*, V*); otherwise one point is added with
 # the same step, at most max_extra.
 # The recheck (step 3): the largest number of layers computed, at V*, against
@@ -567,7 +562,7 @@ outdir:
 # =============================================================================
 # max_restarts                                               OPTIONAL
 # =============================================================================
-# Syntax:   max_restarts: <integer >= 0>         default 20
+# Syntax:   max_restarts: <integer >= 0>         default 10
 # Short jobs (e.g. 2 hours) wait little in the queue, but a relax of a thick
 # slab (or a big scf of the oriented bulk without symmetry) may need more: pw.x
 # stops at max_seconds (90 % of the job's --time), writing in its outdir what it
@@ -580,7 +575,8 @@ outdir:
 # the mixing, see qe). After max_restarts the run stops (FAILED); a new
 # "XSurf run" goes on restarting from where the calculation is. 0: no
 # restarts. Restarts do not count in max_extra.
-max_restarts: 20
+# 10 x 2-hour jobs = ~20 hours of one calculation (user, 2026-12-17).
+max_restarts: 10
 
 
 # =============================================================================

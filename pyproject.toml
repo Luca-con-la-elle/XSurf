@@ -25,6 +25,7 @@ dependencies = [
     # symmetry of the slab: which operation exchanges the two faces
     # (slab.face_exchange). Tested with 2.8.
     "spglib>=2.5,<3",
+    "matplotlib>=3.7",              # the plots of the sweeps and fits (plots.py)
 ]
 
 [project.scripts]
