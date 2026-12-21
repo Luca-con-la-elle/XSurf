@@ -425,8 +425,15 @@ def text(config, result, plots=None):
         add(f"{p.vacuum:10.2f} {p.height:9.4f} {p.energy:16.6f} {p.sigma * 1000:13.3f}"
             f" {p.sigma * 1000 - reference:+8.3f} {p.sigma * 1000 - sigma_fit:+8.3f}"
             f" {p.per_atom:9.2f}{status}")
-    if result.vacuum_failed is None:
-        add("NOTE: no vacuum lost convergence: V* is the smallest vacuum > 0 of the descent")
+    for vacuum, height, why in result.vacuum_errors:
+        add(f"{vacuum:10.2f} {height:9.4f}  FAILED, not needed (after the loss): {why}")
+    if len(v_points) == 1:
+        add(f"NOTE: no vacuum descent: one step of {config.vacuum_step:g} A below V0 = "
+            f"{final.vacuum:.2f} A is already under minimum_vacuum ({config.minimum_vacuum:g} A): "
+            "V* = V0")
+    elif result.vacuum_failed is None:
+        add("NOTE: no vacuum lost convergence: V* is the smallest vacuum of the descent "
+            f"(minimum_vacuum {config.minimum_vacuum:g} A)")
     else:
         add(f"V* = {final.vacuum:.2f} A: the last vacuum within {tol:g} meV/A^2 of "
             "sigma(V0) and of sigma_fit before the first one outside")
@@ -494,7 +501,7 @@ def text(config, result, plots=None):
         f"sigma(N_max) and sigma_fit; vacuum: within it of sigma(N*, V0) and sigma_fit);  "
         f"max_extra = {config.max_extra} extra layer sweeps (each {EXTRA_LAYER_STEPS} steps "
         f"thicker, in a taller cell); starting_vacuum {config.starting_vacuum:g} A, "
-        f"vacuum_step {config.vacuum_step:g} A")
+        f"minimum_vacuum {config.minimum_vacuum:g} A, vacuum_step {config.vacuum_step:g} A")
     add("pw.x thresholds: " + "; ".join(
         f"{group}: " + ", ".join(f"{k} = {v:g}" for k, v in values.items())
         for group, values in config.thresholds.items()))

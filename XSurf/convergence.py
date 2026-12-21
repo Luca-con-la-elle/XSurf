@@ -18,8 +18,10 @@ old Au(111) data). No N*: the whole sweep again in a taller cell (next_sweep).
 
 Vacuum. At N*, the cell is shrunk step by step (workflow.Replay.vacuum_descent);
 a point passes if it is within the tolerance of sigma(N*) in the cell of the
-sweep (the largest vacuum) AND of sigma_fit. The descent stops at the first
+sweep (the largest vacuum) AND of sigma_fit. The convergence is lost at the first
 point that fails; the chosen vacuum is the last one that passed (first_failure).
+All the vacua down to minimum_vacuum are computed together (user, 2026-12-21), so
+some come after the loss: whatever they give, even a failed relax, changes nothing.
 
 Only pure functions: workflow.py passes the numbers here and acts on the answers.
 """
@@ -60,9 +62,12 @@ def converged_layers(sigmas, sigma_fit, tol, min_after=MIN_AFTER):
 def first_failure(sigmas, sigma_ref, sigma_fit, tol):
     """Index of the first point of a vacuum descent that is NOT within tol of
     sigma_ref (sigma(N*) at the largest vacuum) and of sigma_fit, or None if
-    every point passes. meV/A^2. Used by workflow.Replay.vacuum_descent."""
+    every point passes. meV/A^2, largest vacuum first. A None (the relax failed)
+    met before that point is returned too: without it the rule cannot be judged,
+    and the caller stops the run; a None after it is never looked at. Used by
+    workflow.Replay.vacuum_descent."""
     for i, s in enumerate(sigmas):
-        if not within(s, (sigma_ref, sigma_fit), tol):
+        if s is None or not within(s, (sigma_ref, sigma_fit), tol):
             return i
     return None
 

@@ -26,15 +26,14 @@
 # THE SEQUENCE OF CALCULATIONS (PLAN.md, section 2)
 #   0. oriented bulk   scf of the bulk in the slab's cell (u, v, w): the energy
 #                      per atom of the surface energy                  0_bulk/
-#   1. layer sweep     a relax per number of layers, at the vacuum in the middle
-#                      of the vacuum sweep                             1_layers/
-#   2. vacuum sweep    a relax per vacuum, at the chosen number of layers, each from
-#                      the relaxed slab of step 1                      2_vacuum/
-#   3. recheck         (most layers, chosen vacuum) against (chosen layers,
-#                      chosen vacuum); lost -> the layer sweep again at the chosen
-#                      vacuum, then the vacuum sweep again   3_check_p<n>/, 3_vacuum_p<n>/
-#   4. supercell       (only if asked) the converged slab NxM, rattled, relaxed:
-#                      a reconstruction or not (detection only)      4_super/
+#   1. layer sweep     a relax per number of layers, every slab in ONE cell (the
+#                      thickest slab + starting_vacuum); no converged N: again 3
+#                      steps thicker, in a taller cell                 1_layers_p<k>/
+#   2. vacuum descent  a relax per vacuum, at the chosen number of layers, from its
+#                      vacuum in that cell down to minimum_vacuum, each from the
+#                      relaxed slab of step 1                          2_vacuum/
+#   3. supercell       (only if asked) the converged slab NxM, rattled, relaxed:
+#                      a reconstruction or not (detection only)        3_super/
 #   A slab (layers, vacuum, supercell) is computed once: a later phase that needs
 #   it uses the one already there.
 #   Output: <run_dir>/<prefix>/<prefix>_results.txt; every event in ~/.xsurf/xsurf.log
@@ -64,9 +63,9 @@
 # Default:  the name of this file without ".yaml"
 # The name of the run: its folder is <run_dir>/<prefix>/, and every calculation
 # gets a name that starts with it (qe_input.calculation_name):
-#     <prefix>_<hkl>_t<termination>_N_<layers>_vac_<vacuum>_<s1>x<s2>_k_<grid>_relax
+#     <prefix>_<hkl>_t<termination>_N_<layers>_c_<height>_<s1>x<s2>_k_<grid>_relax
 #     <prefix>_<hkl>_bulk_k_<grid>                         (the oriented bulk)
-#   e.g. Au_111_t0_N_7_vac_12_1x1_k_16_16_1_relax; a negative index is written
+#   e.g. Au_111_t0_N_7_c_26.1335_1x1_k_16_16_1_relax; a negative index is written
 #   with "m": (1,-1,0) -> 1m10. The name is the pw.x prefix, the folder of the
 #   calculation and the name of its <name>.pwi / <name>.pwo files.
 # What is NOT in the name (ecutwfc, dual, positions, spin, qe, thresholds) is the
@@ -395,14 +394,22 @@ surface:
 #             discretization error cancels in the differences of sigma. Give a
 #             vacuum that is surely enough (e.g. 12-15 A for a metal): the descent
 #             below finds the smallest one.
+#   minimum_vacuum:  REQUIRED, Angstrom, 0 <= minimum_vacuum <= starting_vacuum: the
+#             vacuum descent stops here (user, 2026-12-21). Give the smallest
+#             vacuum you could use: e.g. the room for a molecule between the
+#             faces. It may be equal to starting_vacuum: the descent starts from the
+#             vacuum of N*, which is larger (see VACUUM below). A value near 0
+#             asks for slabs almost in contact: relaxes that may fail.
 #   vacuum_step:  OPTIONAL, default 1.0 A: the step of the vacuum descent.
-#   sigma_meV_A2:  OPTIONAL, default 3.0. The tolerance on the surface energy
+#   sigma_meV_A2:  OPTIONAL, default 1.0. The tolerance on the surface energy
 #             sigma itself, in meV/A^2 (1 meV/A^2 = 16 mJ/m^2): the same precision
-#             for every face. 3 meV/A^2 is ~7 % of sigma(Au): few layers, on
-#             purpose (supercells and adsorbates multiply the atoms; user,
-#             2026-12-15). sigma oscillates with the number of layers (quantum size
-#             effects, ~1 meV/A^2 in Au(111) up to 18 layers), so below ~1 the
-#             layers may never converge: docs/surface_energy.md, section 6.
+#             for every face. 1 meV/A^2 is ~2 % of sigma(Au) (user, 2026-12-21; it
+#             was 3). sigma oscillates with the number of layers (quantum size
+#             effects): the old Au(111) slabs, each in its own cell, do not
+#             converge at 1 up to 13 layers. If the run ends without an N*, widen
+#             the sweep or raise the tolerance (e.g. 2-3 when a supercell or an
+#             adsorbate multiplies the atoms): docs/surface_energy.md, section 6.
+#             It is also the threshold of a RECONSTRUCTION (surface.supercell).
 #   max_extra: OPTIONAL, default 3: extra layer sweeps (below); then the run
 #             stops: widen the sweep or relax the tolerance.
 #
@@ -418,19 +425,26 @@ surface:
 # of both references. No N*: the sweep is done again from start up to N_max + 3
 # steps, in the taller cell of the new N_max (every slab again, each relax from
 # the relaxed slab with the same N), at most max_extra times.
-# VACUUM: at N*, the cell is shrunk by vacuum_step at a time (4 vacua per group,
-# even below starting_vacuum, never to 0), each relax from the relaxed N*; a
-# vacuum passes if sigma is within the tolerance of sigma(N*) in the cell of the
-# sweep AND of sigma_fit. The descent stops at the first vacuum that fails: V* is
-# the one before it (if none fails, the smallest vacuum > 0, with a note).
+# VACUUM: N*, thinner than N_max, has more vacuum than starting_vacuum in the cell
+# of the sweep: V0 = starting_vacuum + thickness(N_max) - thickness(N*). From V0
+# the cell is shrunk by vacuum_step at a time down to minimum_vacuum, every
+# vacuum in one job array, each relax from the relaxed N*; a vacuum passes if
+# sigma is within the tolerance of sigma(N*, V0) AND of sigma_fit. V* is the last
+# one before the first that does not pass (if all pass, the smallest computed,
+# with a note). No descent (V* = V0) only if V0 - vacuum_step < minimum_vacuum.
+# `XSurf show` prints how many relaxes it takes for each N.
+# A relax of the descent that FAILS (scf, crash) at a vacuum smaller than the one
+# where the convergence was lost is ignored (reported in the results); before
+# that, V* depends on it and the run stops, as for any other failure.
 convergence:
   layers:
     start: 3
     step: 1
     nstep: 6                     # nstep + 1 slabs: 3 ... 9 layers
   starting_vacuum: 12.0          # Angstrom, the vacuum of the 9-layer slab
+  minimum_vacuum: 8.0            # Angstrom, the end of the vacuum descent
   vacuum_step: 1.0
-  sigma_meV_A2: 3.0
+  sigma_meV_A2: 1.0
   max_extra: 3
 
 
@@ -529,8 +543,8 @@ qe:
 # =============================================================================
 # Default: the folder of this file. The run lives in <run_dir>/<prefix>/:
 #   job.sh                       the job script (cluster, below)
-#   0_bulk/ 1_layers/ 2_vacuum/  one folder per phase (see THE SEQUENCE above):
-#   3_check_p<n>/ ...            SLURM's output of each task (slurm-<job>_<task>.out), and
+#   0_bulk/ 1_layers_p<k>/       one folder per phase (see THE SEQUENCE above):
+#   2_vacuum/ 3_super/           SLURM's output of each task (slurm-<job>_<task>.out), and
 #   <phase>/<name>/              one folder per calculation: <name>.pwi, <name>.pwo
 #                                (and <name>.part<k>.pwo, the parts of a restarted one)
 #   <prefix>_results.txt         the results

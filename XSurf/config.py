@@ -3,12 +3,12 @@
 Same rules as XBulk (decision of 2026-12-12, kept for XSurf on 2026-12-14): XSurf
 does NOT check the input. load_config only checks that everything NEEDED is there
 (the required entries, a pseudopotential file for every element, the Miller
-indices, the layer sweep, the starting vacuum) and that the user's bulk k-point grid respects the
+indices, the layer sweep, the starting and minimum vacuum, in this order of size) and that the user's bulk k-point grid respects the
 symmetry of the lattice (kpoints.check_grid). Everything else is read as it is.
 
 The constants and helpers marked "as XBulk" are copied from XBulk's config.py;
 what is new is the "surface" section, the layer sweep, the vacuum (starting_vacuum,
-vacuum_step) and the tolerance on the surface energy.
+minimum_vacuum, vacuum_step) and the tolerance on the surface energy.
 
 Who uses this module:
 - load_config: the commands of cli.py and every beat of the daemon (daemon.beat)
@@ -81,7 +81,10 @@ THRESHOLDS = {
 MAX_SECONDS_FRACTION = 0.9
 
 # Defaults of the optional entries (written also in input_template.yaml).
-DEFAULT_SIGMA_TOL = 3.0        # meV/A^2 on sigma (user, 2026-12-15: few layers; docs/surface_energy.md 6)
+# meV/A^2 on sigma. 1 since 2026-12-21 (user; was 3 since 2026-12-15): the layer
+# sweep in one cell is meant to allow it, to be tested on the cluster
+# (docs/surface_energy.md, section 6; prove_XSurf/Au_111_us_v3).
+DEFAULT_SIGMA_TOL = 1.0
 # Extra layer sweeps, each in a taller cell (workflow.Replay.walk, user 2026-12-18:
 # the name of XBulk's entry, a new meaning: a sweep that finds no N* is done again
 # from N_min with 3 more steps on top, every slab recomputed in the new cell).
@@ -175,6 +178,8 @@ class Config:
     layers: Sweep                  # number of layers (slab.py: a layer = a stoichiometric block)
     starting_vacuum: float         # Angstrom: the gap of the THICKEST slab of a layer sweep;
                                    # every slab of the sweep is in that cell (workflow.Replay.layer_sweep)
+    minimum_vacuum: float          # Angstrom, 0 <= minimum <= starting: the vacuum descent never goes
+                                   # below it (room for a molecule; user, 2026-12-21)
     vacuum_step: float             # Angstrom: step of the vacuum descent at N* (workflow.Replay.vacuum_descent)
     sigma_tol: float               # meV/A^2: tolerance on sigma (convergence.py)
     max_extra: int                 # extra layer sweeps, each in a taller cell
@@ -341,12 +346,12 @@ def load_config(path, check_pseudos=True):
     outputs, so it works on any machine, without the UPF files (user, 2026-12-17).
 
     Checks only that the needed entries are there (REQUIRED, surface.miller,
-    the layer sweep and the starting vacuum, a pseudopotential file per element, a known spin) and that
+    the layer sweep, the starting and the minimum vacuum, a pseudopotential file per element, a known spin) and that
     the bulk k-point grid respects the lattice symmetry. Relative folders start
     from the folder of the YAML. Optional entries get their default: prefix
     (file name), starting_magnetization ({}), surface.termination (0),
     supercell ([1, 1]), rattle, rattle_layers, bulk_reference (oriented),
-    sigma_meV_A2 (3), vacuum_step (1 A), max_extra (3),
+    sigma_meV_A2 (1), vacuum_step (1 A), max_extra (3),
     max_restarts (10), thresholds (THRESHOLDS), qe ({}), run_dir (the
     YAML's folder). Used by cli.py and daemon.beat.
     """
@@ -370,7 +375,12 @@ def load_config(path, check_pseudos=True):
         raise ConfigError(f"spin: choose one of {', '.join(SPIN)}")
 
     conv = _given(data["convergence"])
-    _need(conv, ("layers", "starting_vacuum"), "convergence")
+    _need(conv, ("layers", "starting_vacuum", "minimum_vacuum"), "convergence")
+    # the range of the vacuum (user, 2026-12-21): equal is fine, the descent starts
+    # from the vacuum of N* in the cell of the sweep, which is larger
+    if not 0 <= float(conv["minimum_vacuum"]) <= float(conv["starting_vacuum"]):
+        raise ConfigError("convergence.minimum_vacuum: it must be >= 0 and <= starting_vacuum "
+                          f"({conv['starting_vacuum']}), got {conv['minimum_vacuum']}")
 
     # thresholds: the user's values over THRESHOLDS, group by group
     user = _given(data.get("thresholds"))
@@ -392,6 +402,7 @@ def load_config(path, check_pseudos=True):
         surface=_surface(data["surface"]),
         layers=_sweep(conv["layers"], "convergence.layers", int),
         starting_vacuum=float(conv["starting_vacuum"]),
+        minimum_vacuum=float(conv["minimum_vacuum"]),
         vacuum_step=float(conv.get("vacuum_step", DEFAULT_VACUUM_STEP)),
         sigma_tol=float(conv.get("sigma_meV_A2", DEFAULT_SIGMA_TOL)),
         max_extra=int(conv.get("max_extra", DEFAULT_MAX_EXTRA)),

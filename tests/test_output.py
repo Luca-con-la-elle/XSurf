@@ -56,7 +56,7 @@ def test_results_file(make_config, cluster):
     assert all("2.775   -2.00" in row for row in rows)
     # the descent: V0 first, the loss marked, the ones after it only reported
     descent = text.split("== Vacuum descent")[1].split("V* =")[0]
-    assert descent.count("LOST") == 1 and descent.count("(after the loss)") == 2
+    assert descent.count("LOST") == 1 and descent.count("(after the loss)") == 1
 
 
 def test_results_file_with_reconstruction(make_config, cluster):

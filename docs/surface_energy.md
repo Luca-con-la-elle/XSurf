@@ -57,7 +57,7 @@ k-points without symmetry). With `primitive`, ε_bulk comes from the scf of the 
 errors no longer cancel: Δε above is the difference between the energy per atom with the bulk
 grid and with the slab's in-plane grid, and σ(N) drifts by N_at Δε/(2A). With a grid converged
 by XBulk within 1 meV/atom, Δε ≲ 1 meV/atom: 0.069 meV/Å² per layer on Au(111), ~0.02 on
-Au(211) (A ≈ 21 Å², one atom per layer), far below the default tolerance of 3 meV/Å² over the
+Au(211) (A ≈ 21 Å², one atom per layer), far below the default tolerance of 1 meV/Å² over the
 few points of the convergence rule. The drift is measured, not assumed: the slope of the fit is
 the ε that the slabs contain, so the results file gives ε_fit − ε_bulk and the drift per layer,
 layer_atoms (ε_fit − ε_bulk)/(2A) (`output.text`), for both references.
@@ -127,9 +127,9 @@ weighs on σ (small for Au(111), larger for open faces). An unrelaxed σ is not 
   N_max + 3 steps, in the taller cell of the new N_max (every slab again, each relax from the
   relaxed slab with the same N), at most `max_extra` times.
   **Vacuum**: at N*, V0 = its vacuum in the sweep's cell; the cell is shrunk by `vacuum_step`
-  (also below `starting_vacuum`, never to 0); a vacuum passes if |σ(V) − σ(N*, V0)| < tol and
+  down to `minimum_vacuum` (user, 2026-12-21); a vacuum passes if |σ(V) − σ(N*, V0)| < tol and
   |σ(V) − σ_fit| < tol; the first that fails ends the descent and V* is the one before it (none
-  fails: the smallest vacuum > 0, a note in the results). The descent changes c, so the FFT grid
+  fails: the smallest computed, a note in the results). The descent changes c, so the FFT grid
   changes again there: that error is part of what the comparison with σ(N*, V0) measures.
   On the old Au(111) data (below; not in one cell, so a test of the rule only), sweeps 3..7,
   3..10, 3..13, 3..16: 3 meV/Å² → N* = 4 in the first sweep (σ(3) = 46.7 is 3.05 from the fit
@@ -141,8 +141,14 @@ weighs on σ (small for Au(111), larger for open faces). An unrelaxed σ is not 
   i.e. a stricter tolerance on σ for open faces (for Au, 1 meV/atom is 0.139 meV/Å² on (111),
   0.047 on (211)), and "surface atom" is ambiguous for stepped faces and compounds. In meV/Å² the
   precision is the same for every face (what the comparison of faces, Wulff shapes, needs), and
-  it does not change with a supercell either. Default **3 meV/Å²** (user, 2026-12-15: as few
-  layers as possible, because supercells and adsorbates multiply the atoms).
+  it does not change with a supercell either. Default **1 meV/Å²** (user, 2026-12-21; 3
+  from 2026-12-15, for few layers). It is a bet on the constant cell, to be tested: every run so
+  far had a different cell for each N. What those runs (2026-12-16) say about the size of the two
+  effects, max − min of σ in meV/Å²: at FIXED N, changing the vacuum (10-22 Å) and with it the FFT grid,
+  Au(111) 0.003 (N = 3) and 0.0006 (N = 9), Ni(111) 0.07 and 0.0005, Au(211) 0.001, graphite 0.03
+  (N = 1) and 0.08 (N = 8); over N = 3-9 at constant vacuum, Au(111) 2.0, Ni(111) 0.7. If the
+  oscillation of Au(111) stays ~2 in one cell too (`prove_XSurf/Au_111_us_v3`), it is not the grid but
+  the slab (quantum size effects), and only thicker slabs or a larger tolerance help.
 - **(Until 2026-12-17) Layers: against σ(last) and the fit** (user, 2026-12-16; `convergence.converged_against`,
   replacing the growing fits of 2026-12-15). N is converged when at least 3 slabs come after it
   and every slab j from N to the last is within the tolerance of BOTH references:

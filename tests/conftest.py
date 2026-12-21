@@ -42,7 +42,7 @@ from XSurf.workflow import advance
 DATA = Path(__file__).parent / "data"
 
 # A small Au(111) run: layers 3..7, all in the cell of the 7-layer slab with 12 A
-# of vacuum (the thinner slabs have more); vacuum descent by 1 A
+# of vacuum (the thinner slabs have more); vacuum descent by 1 A down to 8 A
 RUN_YAML = {
     "prefix": "Au",
     "structure": {"bravais": "fcc", "a": 4.08, "positions_crystal": [["Au", 0, 0, 0]]},
@@ -52,7 +52,8 @@ RUN_YAML = {
     # 0.5 meV/A^2 = 3.6 meV per surface atom on Au(111): the offsets of the
     # tests (10-20 meV per surface atom) are above it
     "convergence": {"layers": {"start": 3, "step": 1, "nstep": 4},
-                    "starting_vacuum": 12.0, "vacuum_step": 1.0, "sigma_meV_A2": 0.5},
+                    "starting_vacuum": 12.0, "minimum_vacuum": 8.0, "vacuum_step": 1.0,
+                    "sigma_meV_A2": 0.5},
     "cluster": "#!/bin/bash\n#SBATCH --time=02:00:00\npw.x -in $XSURF_NAME.pwi > $XSURF_NAME.pwo\n",
     "run_dir": "runs",
     "outdir": "scratch",

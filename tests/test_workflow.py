@@ -36,9 +36,9 @@ def heights(config, phase):
 def test_whole_run(make_config, cluster):
     """Layers 3..7 in one cell (7 layers + 12 A): N* = 4 (3 is 20 meV per surface
     atom off; the fit through the thickest 4, 4..7, is exact). The vacuum of 4
-    layers in that cell, V0 ~ 19.2 A, goes down by 1 A in groups of 4: the first
-    below 9.9 A (k = 10) fails, V* = V0 - 9 ~ 10.2 A; the 2 vacua after it in
-    the same group are computed and only reported."""
+    layers in that cell, V0 ~ 19.2 A, goes down by 1 A to minimum_vacuum = 8 A: the
+    first below 9.9 A (k = 10) is out of the tolerance, V* = V0 - 9 ~ 10.2 A; the
+    one after it (k = 11, 8.2 A) is computed and only reported."""
     config = make_config()
     status, result, _ = run_to_end(config, cluster, Model(offset=basic))
     assert status == "done"
@@ -50,7 +50,7 @@ def test_whole_run(make_config, cluster):
     assert result.fit.eps == pytest.approx(-3.2, abs=1e-6)
     v0 = result.vacuum_points[0].vacuum
     assert v0 == pytest.approx(12.0 + 3 * D111 + 2 * 0.02 * D111, abs=1e-6)   # relaxed N*
-    assert len(result.vacuum_points) == 1 + 12 and result.vacuum_failed == 10
+    assert len(result.vacuum_points) == 1 + 11 and result.vacuum_failed == 10
     assert result.vacuum == pytest.approx(v0 - 9) and result.final is result.vacuum_points[9]
     assert result.final.sigma == pytest.approx(0.35 / AREA_111, rel=1e-6)
     assert result.eps_bulk == pytest.approx(-3.2) and result.bulk_pressure == pytest.approx(0.3)
@@ -84,8 +84,9 @@ def test_each_slab_computed_once(make_config, cluster):
     names = [name for _, group in cluster.submitted for name in group]
     assert len(names) == len(set(names))
     assert result.vacuum_points[0].phase == "1_layers_p1"
-    assert len(phases(config)["2_vacuum"]) == 12
-    assert [len(group) for name, group in cluster.submitted if "2_vacuum" in name] == [4, 4, 4]
+    assert len(phases(config)["2_vacuum"]) == 11
+    # every vacuum in one job array (user, 2026-12-21)
+    assert [len(group) for name, group in cluster.submitted if "2_vacuum" in name] == [11]
 
 
 def test_vacuum_relaxes_start_from_the_relaxed_slab(make_config, cluster):
@@ -105,9 +106,10 @@ def test_replay_writes_the_same_inputs(make_config, cluster):
     """A beat that finds nothing new writes nothing new over what exists."""
     config = make_config()
     model = Model(offset=basic)
-    for _ in range(3):                                   # bulk, layers, first vacuum group
+    for _ in range(2):                                   # bulk, layers
         advance(config, Log(), dict(cluster.queue), run=cluster)
         cluster.finish(model)
+    advance(config, Log(), dict(cluster.queue), run=cluster)          # the vacua: submitted
     texts = {p: p.read_text() for p in config.run_folder.rglob("*.pwi")}
     status, _ = advance(config, Log(), dict(cluster.queue), run=cluster)
     assert status == "running"
@@ -140,7 +142,7 @@ def test_extra_sweeps_in_taller_cells(make_config, cluster):
 
 def test_sweep_that_never_converges(make_config, cluster):
     config = make_config(convergence={"layers": {"start": 3, "step": 1, "nstep": 4},
-                                      "starting_vacuum": 12.0, "max_extra": 1,
+                                      "starting_vacuum": 12.0, "minimum_vacuum": 8.0, "max_extra": 1,
                                       "sigma_meV_A2": 0.5})
     oscillating = lambda layers, vacuum, supercell: 10.0 * (layers % 2)   # noqa: E731
     status, why, _ = run_to_end(config, cluster, Model(offset=oscillating))
@@ -148,18 +150,114 @@ def test_sweep_that_never_converges(make_config, cluster):
     assert "1_layers_p2: no converged number of layers after 1 extra sweeps (max_extra = 1)" in why
 
 
+def vacuum_range(minimum, step, starting=12.0):
+    """The convergence section with another range of the vacuum."""
+    return {"layers": {"start": 3, "step": 1, "nstep": 4}, "starting_vacuum": starting,
+            "minimum_vacuum": minimum, "vacuum_step": step, "sigma_meV_A2": 0.5}
+
+
+def flat(layers, vacuum, supercell):
+    """Layers converged at 4, no vacuum ever lost."""
+    return 20.0 if layers < 4 else 0.0
+
+
 def test_vacuum_that_never_fails(make_config, cluster):
-    """No vacuum loses the convergence: the descent goes down to the smallest
-    vacuum > 0 and takes it, with a note in the results (user, 2026-12-18)."""
-    config = make_config(convergence={"layers": {"start": 3, "step": 1, "nstep": 4},
-                                      "starting_vacuum": 12.0, "vacuum_step": 4.0,
-                                      "sigma_meV_A2": 0.5})
-    flat = lambda layers, vacuum, supercell: 20.0 if layers < 4 else 0.0   # noqa: E731
+    """No vacuum loses the convergence: V* is the smallest one not below
+    minimum_vacuum, with a note in the results (user, 2026-12-21)."""
+    config = make_config(convergence=vacuum_range(minimum=2.0, step=4.0))
     status, result, _ = run_to_end(config, cluster, Model(offset=flat))
     assert status == "done" and result.vacuum_failed is None
-    assert 0 < result.vacuum <= 4.0 and result.final is result.vacuum_points[-1]
+    v0 = result.vacuum_points[0].vacuum                    # ~19.2: 15.2, 11.2, 7.2, 3.2
+    assert len(result.vacuum_points) == 5 and result.vacuum == pytest.approx(v0 - 16)
+    assert result.final is result.vacuum_points[-1]
     text = (config.run_folder / "Au_results.txt").read_text()
-    assert "NOTE: no vacuum lost convergence: V* is the smallest vacuum > 0 of the descent" in text
+    assert ("NOTE: no vacuum lost convergence: V* is the smallest vacuum of the descent "
+            "(minimum_vacuum 2 A)") in text
+
+
+def test_minimum_equal_to_starting_vacuum(make_config, cluster):
+    """minimum = starting is a range as any other: N* = 4 has ~19.2 A in the cell of
+    the 7-layer slab, so the descent goes from there to 12 A (user, 2026-12-21)."""
+    config = make_config(convergence=vacuum_range(minimum=12.0, step=1.0))
+    status, result, _ = run_to_end(config, cluster, Model(offset=flat))
+    assert status == "done" and len(phases(config)["2_vacuum"]) == 7
+    assert 12.0 <= result.vacuum < 13.0
+
+
+def test_no_room_for_a_vacuum_step(make_config, cluster):
+    """The only case without a descent: V0 - vacuum_step is below minimum_vacuum.
+    V* = V0, the slab of the layer sweep, and a NOTE (user, 2026-12-21)."""
+    config = make_config(convergence=vacuum_range(minimum=12.0, step=8.0))
+    status, result, _ = run_to_end(config, cluster, Model(offset=flat))
+    assert status == "done" and "2_vacuum" not in phases(config)
+    assert result.final is result.vacuum_points[0] and result.final.phase == "1_layers_p1"
+    assert result.layers == 4 and result.vacuum == pytest.approx(19.2, abs=0.1)
+    assert "NOTE: no vacuum descent: one step of 8 A below V0" in \
+        (config.run_folder / "Au_results.txt").read_text()
+
+
+def by_vacuum(k, what="error"):
+    """kind() for run_to_end: the k-th calculation of the descent, largest vacuum
+    first, ends with `what`."""
+    def kind(folder):
+        if folder.parent.name != "2_vacuum":
+            return "ok"
+        cells = sorted((float(p.name.split("_c_")[1].split("_")[0])
+                        for p in folder.parent.iterdir() if p.is_dir()), reverse=True)
+        return what if f"_c_{cells[k - 1]:.4f}_" in folder.name else "ok"
+    return kind
+
+
+@pytest.mark.parametrize("what", ["error", "lost"])
+def test_failure_after_the_loss_is_ignored(make_config, cluster, what):
+    """A relax that fails at a vacuum smaller than the one where the convergence was
+    lost (k = 10) cannot change V*: the run ends DONE, the failure is in the log
+    and in the results, and XSurf plot agrees with the daemon (user, 2026-12-21)."""
+    from XSurf.workflow import Replay
+    config = make_config()
+    status, result, _ = run_to_end(config, cluster, Model(offset=basic), kind=by_vacuum(11, what))
+    assert status == "done" and result.vacuum_failed == 10
+    assert result.vacuum == pytest.approx(result.vacuum_points[0].vacuum - 9)
+    assert len(result.vacuum_points) == 11 and len(result.vacuum_errors) == 1
+    assert result.vacuum_errors[0][0] == pytest.approx(result.vacuum_points[0].vacuum - 11)
+    text = (config.run_folder / "Au_results.txt").read_text()
+    assert "FAILED, not needed (after the loss): " in text
+    assert [e for _, ph, _, e in Log().entries if ph == "2_vacuum" and e.startswith("FAILED")]
+    dry = Replay(config, None, {}, None, dry=True).walk()
+    assert dry.final.name == result.final.name and len(dry.vacuum_errors) == 1
+
+
+def test_failure_before_the_loss_stops_the_run(make_config, cluster):
+    """V* depends on this vacuum (k = 5, every larger one passes): FAILED, but only
+    when the whole array has ended, so the other vacua are kept; a new RUN START
+    computes the failed one alone."""
+    config = make_config()
+    model = Model(offset=basic)
+    status, why, _ = run_to_end(config, cluster, model, kind=by_vacuum(5))
+    assert status == "failed" and "2_vacuum/" in why and "pw.x error" in why and "needed" in why
+    oks = [pt for _, ph, pt, e in Log().entries if ph == "2_vacuum" and e == "OK"]
+    assert len(oks) == 10
+    Log().run_event(config, "RUN START again")
+    status, result, _ = run_to_end(config, cluster, model)
+    assert status == "done" and not result.vacuum_errors
+    assert [len(g) for name, g in cluster.submitted if "2_vacuum" in name] == [11, 1]
+
+
+def test_restart_of_a_vacuum_relax(make_config, cluster):
+    """max_seconds in the descent is not a failure: restarted as everywhere."""
+    config = make_config()
+    slow = by_vacuum(3, "timeout")
+    seen = []
+
+    def kind(folder):
+        what = slow(folder)
+        if what == "timeout" and not seen:
+            seen.append(folder)
+            return what
+        return "ok"
+    status, result, _ = run_to_end(config, cluster, Model(offset=basic), kind=kind)
+    assert status == "done" and seen and not result.vacuum_errors
+    assert any(" restart 1" in e for _, ph, _, e in Log().entries if ph == "2_vacuum")
 
 
 def test_supercell_without_reconstruction(make_config, cluster):

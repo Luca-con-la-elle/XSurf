@@ -2,18 +2,17 @@
 
 XSurf finds the converged slab of a surface (hkl) of a crystal with Quantum ESPRESSO (`pw.x`) on a
 SLURM cluster: number of layers, then vacuum, every point a relax, the surface energy σ from each.
-It is the companion of XBulk (/home/luca/projects/TESI/XBulk, branch `slim`): the bulk is converged
+It is the companion of XBulk (/home/luca/projects/TESI/XBulk, branch `master`): the bulk is converged
 there, and its lattice, ecutwfc, dual and k-point grid are the input here.
 Details: [docs/slab_generation.md](docs/slab_generation.md) (the slab from the Miller indices),
 [docs/surface_energy.md](docs/surface_energy.md) (σ, the fit, the relaxation analysis).
 
-Status (2026-12-18): NEW sweep design (user): the layer sweep in ONE cell, extra sweeps in taller
-cells, the vacuum descent at N*, the recheck removed (section 2; 344 tests), awaiting the user's
-commit. Before (2026-12-16): steps 0-5, restarts, tolerance on σ in meV/Å², conv_thr 1e-8,
-magnetization rule, template entry by entry, `tstress` in `qe`, `surface.bulk_reference`
-committed; 2026-12-16 (later): the layer rule against σ(last) and the fit N..last (308 tests),
-awaiting the user's commit. Next: the
-second round of cluster tests (section 7), filled from prove_XBulk.
+Status (2026-12-21): the range of the vacuum descent (`minimum_vacuum`), its single job array and
+its failures, σ default 1 meV/Å² (user; section 2), awaiting the user's commit. Committed: the
+sweep design of 2026-12-18 (layer sweep in ONE cell, extra sweeps in taller cells, vacuum descent at
+N*, no recheck) and everything before. Next: species tags (magnetic order) in XSurf, then the
+reconstruction; on the cluster `prove_XSurf/Au_111_us_v3` (does the one cell reduce the oscillation of
+σ(N)?).
 
 ---
 
@@ -60,8 +59,8 @@ second round of cluster tests (section 7), filled from prove_XBulk.
 - **Convergence**: on σ only (the work function maybe later), with XBulk's rule (3 later points).
   Tolerance on σ itself, `sigma_meV_A2` in meV/Å² (user, 2026-12-15, replacing the per-atom one of
   2026-12-14, which made open faces stricter and needed N* = 14 on Au(111)): the same precision
-  for every face. Default **3 meV/Å²** (user: as few layers as possible, supercells and adsorbates
-  multiply the atoms). **The rules of 2026-12-18** (user; replacing the one rule against σ(last)
+  for every face. Default **1 meV/Å²** (user, 2026-12-21; was 3 since 2026-12-15, for few
+  layers): to be validated with the constant cell on the cluster. **The rules of 2026-12-18** (user; replacing the one rule against σ(last)
   of 2026-12-17): layers against σ(N_max) AND σ_fit (the fit through the thickest 2/3 of the
   slabs, ≥ 4), every slab from N* on, ≥ 3 after N* (`convergence.converged_layers`); vacuum
   against σ(N*, V0) AND σ_fit, the first failure ends the descent (`convergence.first_failure`).
@@ -81,7 +80,7 @@ second round of cluster tests (section 7), filled from prove_XBulk.
 |---|---|---|
 | 0 | `0_bulk` | scf of the bulk reference: ε_bulk per atom, pressure; `surface.bulk_reference` oriented (default: the oriented cell (u, v, w), k errors cancel) or primitive (the primitive cell with the user's grid, cheap, σ drifts by N_at Δε/2A, measured in the results; user 2026-12-16) |
 | 1 | `1_layers_p<k>` | layer sweep k in ONE cell (user, 2026-12-18): c = thickness(N_max) + `starting_vacuum`, every N from `start` to N_max relaxed in it; σ_fit through the thickest `convergence.fit_window(n)` = max(ceil(2n/3), 4) slabs; N* = first N with ≥ 3 thicker slabs, every slab from N on within tol of σ(N_max) and σ_fit. No N*: sweep k+1 up to N_max + 3 steps (`workflow.EXTRA_STEPS`), new cell, every slab again (each relax from the relaxed slab with the same N of the previous sweep), at most `max_extra` extra sweeps |
-| 2 | `2_vacuum` | vacuum descent at N*: V0 = the vacuum of N* in the sweep's cell (that slab reused), then V0 − k·`vacuum_step`, 4 per job array (`workflow.VACUUM_BATCH`), also below `starting_vacuum`, never ≤ 0; each from the relaxed (N*, V0); a vacuum passes if within tol of σ(N*, V0) and of σ_fit; V* = the last before the first failure (none fails: the smallest > 0, a NOTE) |
+| 2 | `2_vacuum` | vacuum descent at N*: V0 = the vacuum of N* in the sweep's cell (that slab reused), then V0 − k·`vacuum_step` ≥ `minimum_vacuum`, ALL in one job array (user, 2026-12-21); each from the relaxed (N*, V0); a vacuum passes if within tol of σ(N*, V0) and of σ_fit; V* = the last before the first that does not (all pass: the smallest computed, a NOTE). Skipped (V* = V0, a NOTE) only if V0 − `vacuum_step` < `minimum_vacuum` |
 | 3 | `3_super` | only with a supercell, DETECTION only (user, 2026-12-16): N3 = the first N ≥ N* whose faces are images through an involution (`slab.symmetric_layers`); NxM from the relaxed 1x1 (N3, V*), the 2 outer layers of each face rattled as images of each other (`slab.rattle`, `slab.face_involution`), relax; σ against the 1x1 at (N3, V*) |
 
 - **Why one cell for the layer sweep** (user, 2026-12-18): with c = thickness + vacuum, every N
@@ -95,6 +94,17 @@ second round of cluster tests (section 7), filled from prove_XBulk.
   It is the user's job to give a range that reaches the asymptotic regime.
 - **The recheck of 2026-12-14 (old step 3) removed** (user, 2026-12-18): the descent compares
   every vacuum with the largest one and with the fit.
+- **The range of the vacuum** (user, 2026-12-21): `minimum_vacuum` is the smallest vacuum of
+  interest (room for a molecule), 0 ≤ minimum ≤ starting. Equal is allowed and the descent is still
+  made: V0 is larger than `starting_vacuum` whenever N* < N_max. One array for the whole range
+  instead of groups of 4: one wait in the queue, some relaxes after the loss.
+- **Failures in the descent** (user, 2026-12-21; `workflow.Replay.group(tolerate=True)`,
+  `convergence.first_failure`): judged when the whole array has ended, from the largest vacuum down.
+  A failed relax met before the loss stops the run (V* depends on it), one after it is only
+  reported (`Result.vacuum_errors`, FAILED in the log). Never "failed = out of the tolerance": an
+  scf problem would pass for a physical limit. Everywhere else a failure stops the run. A new
+  `XSurf run` submits the failed ones again. The dry replay (`XSurf plot`) has no log: there a
+  bad output counts as failed if pw.x ended, or if the results file exists.
 - **Each slab computed once**: a slab is (layers, height c of the cell, supercell); the first
   phase that asks for it computes it, later phases reuse it (`workflow.Replay.calc`): V0 of the
   descent is the slab N* of the last layer sweep. Names carry c, not the vacuum.
@@ -159,8 +169,9 @@ surface:
 convergence:
   layers: {start: 3, step: 1, nstep: 6}     # start >= 1 (AAA or ABAB stackings); >= 6 slabs
   starting_vacuum: 12.0        # Angstrom: the vacuum of the THICKEST slab; every slab of a sweep in its cell
+  minimum_vacuum: 8.0          # Angstrom, 0 ... starting_vacuum: the end of the vacuum descent
   vacuum_step: 1.0             # Angstrom: the vacuum descent at N*
-  sigma_meV_A2: 3.0            # tolerance on sigma, meV/A^2 (vs sigma(N_max)/sigma(N*, V0) and sigma_fit)
+  sigma_meV_A2: 1.0            # tolerance on sigma, meV/A^2 (vs sigma(N_max)/sigma(N*, V0) and sigma_fit)
   max_extra: 3                 # extra layer sweeps, each 3 steps thicker in a taller cell
 thresholds: / qe: / run_dir: / outdir: / cluster:              # as XBulk
 ```

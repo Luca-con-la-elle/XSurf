@@ -5,7 +5,7 @@ number of layers and of the vacuum (every point a relax), surface energy (direct
 relaxation analysis, optional NxM supercell for reconstructions; jobs on a SLURM cluster.
 Design and decisions in @PLAN.md (read it before proposing anything and keep consistent with it);
 the physics in docs/slab_generation.md and docs/surface_energy.md.
-Companion of XBulk (/home/luca/projects/TESI/XBulk, branch `slim`): same spirit and architecture,
+Companion of XBulk (/home/luca/projects/TESI/XBulk, branch `master`): same spirit and architecture,
 its modules copied and adapted (do not import from XBulk, do not change XBulk from here).
 
 ## How we work
@@ -29,20 +29,20 @@ its modules copied and adapted (do not import from XBulk, do not change XBulk fr
   default 3), layers converged on the direct σ AND the growing fits (299 tests; replaced on
   2026-12-16, see below); conv_thr default 1e-8 as XBulk; committed. Never run on a real cluster: next the test cluster (TESI/prove_XSurf/README.md).
 - 2026-12-15: the daemon restarts itself when the package's files change (`daemon.code_mtime`,
-  os.execv), ported from XBulk; awaiting the user's commit.
+  os.execv), ported from XBulk.
 - 2026-12-15 (later): magnetization rule "in doubt, start magnetic" (PLAN.md section 4, as
   XBulk); absolute magnetization of the oriented bulk and final slab(s) and notes in the results
-  file (`output.magnetization_lines`); 305 tests, awaiting the user's commit.
+  file (`output.magnetization_lines`); 305 tests.
 - 2026-12-16: electron_maxstep 500 by default (qe_input.DEFAULTS, template), as XBulk.
 - 2026-12-16: template rewritten entry by entry as XBulk's; `qe.control.tstress: false` shown in
   the input (forced true for the oriented bulk); `surface.bulk_reference: oriented | primitive`
   (config.BULK_REFERENCES; primitive = the primitive cell with the user's grid, cheap; the drift of
-  σ per layer from the fit in the results); parser typo fixed; 308 tests, awaiting the user's commit.
+  σ per layer from the fit in the results); parser typo fixed; 308 tests.
 - 2026-12-16 (later): NEW layer rule (user): N* when >= 3 slabs follow and every slab from N on is
   within ±tol of σ(last) AND of the fit through N..last, >= 4 slabs (`convergence.converged_against`,
   `surface.tail_fits`, replacing converged_with_fit / growing_fits); the fit through EVERY slab was
   rejected (thin slabs bias it for ever: 31 slabs or never on an exponential model). Layer table:
-  columns `fit N..` and `dev`. Vacuum unchanged (spread). 308 tests, awaiting the user's commit.
+  columns `fit N..` and `dev`. Vacuum unchanged (spread). 308 tests.
   REPLACED 2026-12-17 (user): one rule for layers and vacuum, as XBulk, every point from N on within
   tol of the LAST (`convergence.converged_index`, |x − x_last| < tol, not the spread); the fit N*..last
   only reported; `converged_against`, `deviation`, `surface.tail_fits` and the columns `fit N..`/`dev`
@@ -57,24 +57,23 @@ its modules copied and adapted (do not import from XBulk, do not change XBulk fr
   beat`: leonardo's 600 s CPU limit per process killed the XSurf daemon); DEAD daemon in
   `status_line` and noted by the next one; `XSurf status` warns NOT advancing and lists the
   calculations ended but not read yet; FAILED lines say why (`parser.scf_diagnosis`,
-  `parser.relax_diagnosis`, `slurm.task_report`). Same change in XBulk and XSurf; awaiting the
-  user's commit.
+  `parser.relax_diagnosis`, `slurm.task_report`). Same change in XBulk and XSurf.
 - 2026-12-16 (later): step 5 REMOVED (user): the supercell is detection only, at
   `slab.symmetric_layers` (first N ≥ N* whose faces are images through an involution); the
   rattle symmetrized with `slab.face_involution` (S² = 1: one face studied, nothing imposed
   inside a face; the old S² ≠ 1 gave the N mod 4 minima of Si_001); results: σ against the 1x1
   at the same N, space groups, "convergence not verified"; note on inequivalent terminations.
   The reconstruction study (seeds, terminations, its own convergence) is for later.
-  Awaiting the user's commit.
-- 2026-12-16 (late): `qe.ions.upscale: 1` by default (`qe_input.DEFAULTS`, template, short): the user's conv_thr is kept for the whole relax (pw.x's 100 lowered it to conv_thr/100, below the noise floor of Au_111_smoke_v2). Awaiting the user's commit.
-- 2026-12-16 (night): the empty `&FCP` and `&RISM` that ASE writes are removed from every pw.x input (`qe_input._drop_unused_namelists`; unknown to pw.x before 7.1, never used; the same in XBulk and XSurf). Awaiting the user's commit.
-- 2026-12-16 (night): the version of XSurf in the results file (`output.code_version`, as XBulk's). Awaiting the user's commit.
-- 2026-12-16 (night): `XSurf/__init__.py` sets OPENBLAS/MKL/OMP_NUM_THREADS = 1 for the package itself (OpenBLAS could not allocate its per-core buffers on the login node of a CPU cluster: every command stopped); `slurm.job_environment` removes them (and the mark XSURF_SET_THREADS) from sbatch's environment, so the jobs never see them. Awaiting the user's commit.
+
+- 2026-12-16 (late): `qe.ions.upscale: 1` by default (`qe_input.DEFAULTS`, template, short): the user's conv_thr is kept for the whole relax (pw.x's 100 lowered it to conv_thr/100, below the noise floor of Au_111_smoke_v2).
+- 2026-12-16 (night): the empty `&FCP` and `&RISM` that ASE writes are removed from every pw.x input (`qe_input._drop_unused_namelists`; unknown to pw.x before 7.1, never used; the same in XBulk and XSurf).
+- 2026-12-16 (night): the version of XSurf in the results file (`output.code_version`, as XBulk's).
+- 2026-12-16 (night): `XSurf/__init__.py` sets OPENBLAS/MKL/OMP_NUM_THREADS = 1 for the package itself (OpenBLAS could not allocate its per-core buffers on the login node of a CPU cluster: every command stopped); `slurm.job_environment` removes them (and the mark XSURF_SET_THREADS) from sbatch's environment, so the jobs never see them.
 - 2026-12-17: plots (`plots.py`, `<run>/plots/<prefix>_<phase>_<what>.pdf (e.g. E_vs_V, sigma_vs_N)`: layers / vacuum sigma and
   interlayer, layers_fit; from `workflow.Record`s of complete groups only; `XSurf plot <yaml | run folder>` (the run folder holds `<prefix>.yaml`, copied by `run`; no UPF check) = read-only
   replay, `Replay(dry=True)`), the cost in the results file (`output.cost_lines`), `max_restarts`
   default 10 (electron_maxstep / nstep keep pw.x's meaning, per job: user), as XBulk.
-  Awaiting the user's commit.
+
 - 2026-12-18: NEW sweep design (user; PLAN.md section 2): every slab of a layer sweep in ONE cell
   (thickest slab + `starting_vacuum`), N* against σ(N_max) AND σ_fit (fit through the thickest
   2/3, ≥ 4: `convergence.fit_window`, `converged_layers`); no N* → the sweep again 3 steps
@@ -82,7 +81,14 @@ its modules copied and adapted (do not import from XBulk, do not change XBulk fr
   vacuum descent at N* by `vacuum_step` (default 1 Å, 4 per job array, `2_vacuum`) against
   σ(N*, V0) and σ_fit, V* = last before the first failure; recheck removed; supercell is now
   `3_super`; slabs named by the cell height `c_<c>`; resubmissions capped by
-  `workflow.MAX_SUBMISSIONS` = 11. 344 tests, awaiting the user's commit.
+  `workflow.MAX_SUBMISSIONS` = 11. 344 tests.
+- 2026-12-21 (user): `convergence.minimum_vacuum` (required, 0 … starting_vacuum): the vacuum
+  descent goes from V0 (the vacuum of N* in the cell of the sweep) down to it in ONE job array
+  (`VACUUM_BATCH` removed), skipped only if V0 − vacuum_step < minimum_vacuum; a relax that fails after
+  the convergence was lost is ignored (`Replay.group(tolerate=True)`, `Result.vacuum_errors`), before
+  it the run stops; `sigma_meV_A2` default 1 (was 3). Test of the constant cell:
+  prove_XSurf/Au_111_us_v3. Awaiting the user's commit. Next: species tags (magnetic order) in
+  XSurf, then the reconstruction.
 - Jobs: 1 GPU, 8 CPUs, `pw.x -nk 1`, 2 hours (the user's practice): restarts do the rest.
 - The global log is ~/.xsurf/xsurf.log ($XSURF_HOME in the tests); job script variable $XSURF_NAME.
 

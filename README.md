@@ -58,7 +58,7 @@ cp input_short.yaml Au_111.yaml        # the same entries, one-line comments
 | `pseudo_dir`, `pseudos`, `dual`, `spin`, `starting_magnetization` | as in XBulk; magnetization: **in doubt, start magnetic** (every value 0 means that a magnetic state can never appear; the results file tells you when the moment vanished) |
 | `ecutwfc`, `kpoints` | the values converged on the bulk (the grid of the primitive cell) |
 | `surface` | `miller` on the conventional cell (`[1,1,1]`, hexagonal also `[0,0,0,1]`); `termination`; `supercell` (`[2,2]` to look for reconstructions); `rattle`, `rattle_layers`; `bulk_reference` (`oriented`, or `primitive` to save time on difficult faces) |
-| `convergence` | the layer sweep (start, step, nstep), `starting_vacuum` (Å, the vacuum of the thickest slab), `vacuum_step` (default 1 Å), `sigma_meV_A2` (default 3), `max_extra` (default 3 extra layer sweeps) |
+| `convergence` | the layer sweep (start, step, nstep), `starting_vacuum` (Å, the vacuum of the thickest slab), `minimum_vacuum` (Å, from 0 to `starting_vacuum`: where the vacuum descent stops), `vacuum_step` (default 1 Å), `sigma_meV_A2` (default 1), `max_extra` (default 3 extra layer sweeps) |
 | `thresholds`, `qe` | pw.x settings, already at XSurf's defaults |
 | `outdir`, `cluster` | as in XBulk (`$XSURF_NAME` in the job script) |
 
@@ -92,9 +92,9 @@ Choose `termination` here when there is more than one (compounds, hcp(10-10), ..
 
 ### The convergence, in short
 
-- σ itself is converged, in meV/Å², with the tolerance `sigma_meV_A2` (default 3 meV/Å², ≈ 7 %
-  of σ of Au: few layers on purpose; σ oscillates with the number of layers, so a tolerance
-  below ~1 meV/Å² may never converge: docs/surface_energy.md, section 6).
+- σ itself is converged, in meV/Å², with the tolerance `sigma_meV_A2` (default 1 meV/Å², ≈ 2 %
+  of σ of Au; it was 3 until 2026-12-21). σ oscillates with the number of layers, so the sweep
+  may find no N* at 1: widen it, or raise the tolerance (docs/surface_energy.md, section 6).
 - **Layers** (design of 2026-12-18): every slab of the sweep is in the same cell, of height
   thickness(N_max) + `starting_vacuum` (the thin slabs have more vacuum): one FFT grid for all,
   so its discretization error cancels in the differences of σ. Two references: σ(N_max) and
@@ -105,11 +105,14 @@ Choose `termination` here when there is more than one (compounds, hcp(10-10), ..
   of the new N_max, every slab recomputed (each relax from the relaxed slab with the same N:
   short), at most `max_extra` times; then FAILED. Give a range wide enough for the asymptotic
   regime.
-- **Vacuum**: at N*, the cell is shrunk by `vacuum_step` at a time (4 vacua per job array, also
-  below `starting_vacuum`), each relax from the relaxed N*; a vacuum passes if σ is within the
-  tolerance of σ(N*) in the cell of the sweep and of σ_fit. The first that fails ends the
-  descent: V* is the one before it. If none fails down to the smallest vacuum > 0, that one is
-  taken, with a NOTE in the results.
+- **Vacuum**: N*, thinner than N_max, has a vacuum V0 larger than `starting_vacuum` in the cell of
+  the sweep. From V0 the cell is shrunk by `vacuum_step` at a time down to `minimum_vacuum`, every
+  vacuum in **one job array**, each relax from the relaxed N*; a vacuum passes if σ is within
+  the tolerance of σ(N*, V0) and of σ_fit. V* is the last one before the first that does not pass;
+  if all pass, the smallest computed, with a NOTE. `minimum_vacuum` may be equal to
+  `starting_vacuum`. The descent is skipped (V* = V0, a NOTE) only when one step from V0 is
+  already below `minimum_vacuum`. If you will put a molecule between the faces, choose
+  `minimum_vacuum` with room for it. `XSurf show` prints how many relaxes each N would take.
 - The bulk reference: see below.
 - With a supercell, the 1x1 grid is rounded so that the supercell samples exactly the same
   k-points: without a reconstruction it gives the same σ. A lower σ (by more than the
@@ -203,6 +206,11 @@ each calculation submitted from scratch at most 11 times). A relax stopped more
 than `max_restarts` times also stops the run; `XSurf run` again goes on restarting it from
 where it is (give more `--time`, or a larger `max_restarts`).
 
+One exception (2026-12-21): a relax of the vacuum descent that fails at a vacuum **smaller** than
+the one where the convergence was lost cannot change V*. It is written in the log and in the
+results ("FAILED, not needed"), and the run goes on. If a larger vacuum fails, V* depends on it and
+the run stops, but only when the whole array has ended, so the other vacua are kept.
+
 The FAILED line says why (2026-12-16): for an scf, which one, its best and last
 accuracy against the `conv_thr` in force (and whether the relax had lowered it: `upscale`),
 stagnating or still improving; for a relax, what stopped the bfgs (nstep, pw.x gave up, the
@@ -222,7 +230,8 @@ output, the line of `slurm-<job>_<task>.out` that says why (time limit, memory, 
     its slope against ε_bulk with the drift of σ per layer that it means (the bulk reference above);
   - the last layer sweep (one cell): per slab its vacuum, σ, σ − σ(N_max), σ − σ_fit, whether
     it is in the fit (`x`), Boettger's σ, the relaxation energy (relaxes from the ideal slab),
-    Δd12 and Δd23; the vacuum descent: per vacuum σ, σ − σ(V0), σ − σ_fit, where it was LOST;
+    Δd12 and Δd23; the vacuum descent: per vacuum σ, σ − σ(V0), σ − σ_fit, where it was LOST, the
+    relaxes that failed after the loss;
   - the final relaxed slab as `CELL_PARAMETERS angstrom` and `ATOMIC_POSITIONS angstrom`, and
     its relaxation plane by plane (displacement from the bulk position, Δd_ij %, rumpling,
     lateral displacement, top/bottom asymmetry);

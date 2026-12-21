@@ -55,6 +55,9 @@ def test_first_failure():
     assert first_failure([1.0, 1.1, 1.0], 1.0, 1.0, 0.5) is None
     assert first_failure([1.0, 1.1, 1.7, 1.0], 1.0, 1.0, 0.5) == 2
     assert first_failure([1.0, 1.4], 1.0, 1.8, 0.5) == 0       # 1.0 is 0.8 from the fit
+    # None = a relax that failed: returned if met before the loss, else never seen
+    assert first_failure([1.0, None, 1.7], 1.0, 1.0, 0.5) == 1
+    assert first_failure([1.0, 1.7, None], 1.0, 1.0, 0.5) == 1
 
 
 def test_next_sweep():

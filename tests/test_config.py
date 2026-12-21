@@ -21,7 +21,7 @@ BASE = {
     "ecutwfc": 80, "kpoints": [12, 12, 12],
     "surface": {"miller": [1, 1, 1]},
     "convergence": {"layers": {"start": 3, "step": 1, "nstep": 4},
-                    "starting_vacuum": 12},
+                    "starting_vacuum": 12, "minimum_vacuum": 8},
     "cluster": "#!/bin/bash\n#SBATCH --time=01:00:00\npw.x -in $XSURF_NAME.pwi > $XSURF_NAME.pwo\n",
     "outdir": "scratch",
 }
@@ -48,8 +48,8 @@ def test_base_input_and_defaults(write):
     assert config.surface.supercell == (1, 1)
     assert (config.surface.rattle, config.surface.rattle_layers) == (0.05, 2)
     assert config.layers.values == [3, 4, 5, 6, 7]
-    assert (config.starting_vacuum, config.vacuum_step) == (12.0, 1.0)
-    assert (config.sigma_tol, config.max_extra) == (DEFAULT_SIGMA_TOL, 3) == (3.0, 3)
+    assert (config.starting_vacuum, config.minimum_vacuum, config.vacuum_step) == (12.0, 8.0, 1.0)
+    assert (config.sigma_tol, config.max_extra) == (DEFAULT_SIGMA_TOL, 3) == (1.0, 3)
     assert config.thresholds == THRESHOLDS and config.qe == {}
     assert config.run_folder == write(BASE).parent / "Au"
     assert config.max_seconds == int(3600 * MAX_SECONDS_FRACTION)
@@ -180,3 +180,14 @@ def test_bulk_reference(write):
     assert load_config(write(given)).surface.bulk_reference == "primitive"
     with pytest.raises(ConfigError, match="bulk_reference"):
         load_config(write({**BASE, "surface": {**BASE["surface"], "bulk_reference": "fit"}}))
+
+
+@pytest.mark.parametrize("minimum, good", [(0, True), (12, True), (12.5, False), (-1, False)])
+def test_minimum_vacuum_range(write, minimum, good):
+    """0 <= minimum_vacuum <= starting_vacuum (12 here), required (user, 2026-12-21)."""
+    data = {**BASE, "convergence": {**BASE["convergence"], "minimum_vacuum": minimum}}
+    if good:
+        assert load_config(write(data)).minimum_vacuum == minimum
+    else:
+        with pytest.raises(ConfigError, match="minimum_vacuum"):
+            load_config(write(data))

@@ -24,11 +24,14 @@ The sequence (PLAN.md, section 2; the user's design of 2026-12-18):
      relaxed slab with the same N of the previous sweep); at most max_extra
      extra sweeps                                                      1_layers_p<k>
   2. vacuum descent at N*: the cell shrunk by vacuum_step at a time from the
-     vacuum of N* in the sweep's cell (V0, that slab reused), 4 vacua per
-     batch, each relax from the relaxed (N*, V0); a point passes if within the
-     tolerance of sigma(N*, V0) and of sigma_fit (convergence.first_failure);
-     V* = the last vacuum before the first failure (the smallest vacuum > 0
-     if none fails, with a note)                                        2_vacuum
+     vacuum of N* in the sweep's cell (V0, that slab reused) down to
+     minimum_vacuum, all in ONE job array (user, 2026-12-21), each relax from
+     the relaxed (N*, V0); a point passes if within the tolerance of
+     sigma(N*, V0) and of sigma_fit (convergence.first_failure); V* = the last
+     vacuum before the first that does not (the smallest one computed if all
+     pass, with a note). Skipped, V* = V0, only if one step from V0 is already
+     below minimum_vacuum. A relax that fails AFTER the convergence was lost
+     does not stop the run: it cannot change V*                         2_vacuum
   3. supercell (only if surface.supercell is not [1, 1]), DETECTION only
      (2026-12-16): N3 = the first N >= N* whose faces are images through an
      involution (slab.symmetric_layers: the rattle then studies ONE face);
@@ -86,6 +89,7 @@ from dataclasses import dataclass, replace
 import numpy as np
 
 from . import output, plots, slurm
+from . import output as output_module      # `output` is also a pw.x output in Replay's methods
 from .convergence import converged_layers, first_failure, fit_window, next_sweep
 from .parser import read_output
 from .qe_input import calculation_name, pw_input
@@ -105,10 +109,6 @@ MAX_SUBMISSIONS = 11
 # 3 (convergence.MIN_AFTER). Defined in output.py, which writes it in the results
 # file (output cannot import workflow: workflow imports output).
 EXTRA_STEPS = output.EXTRA_LAYER_STEPS
-
-# Vacua of the descent submitted together (user, 2026-12-18): one at a time
-# would cost one wait in the queue per step.
-VACUUM_BATCH = 4
 
 # Height of the cell when the thickness of an ideal slab is measured
 # (Replay.ideal_thickness): any vacuum > 0 does (build_slab needs one).
@@ -198,8 +198,8 @@ class Result:
     fit: object                    # surface.SlabFit through the fit window of the last sweep
     fit_points: int                # slabs in the fit window (the thickest ones)
     vacuum_points: tuple           # Point of the vacuum descent, V0 first (largest vacuum)
-    vacuum_failed: int | None      # index in vacuum_points of the first vacuum that failed;
-                                   # None: none failed (V* = the smallest vacuum > 0, a note)
+    vacuum_failed: int | None      # index in vacuum_points of the first vacuum out of the
+                                   # tolerance; None: none (V* = the smallest one, a note)
     layers: int                    # N*
     vacuum: float                  # V*
     layers_max: int                # N_max of the last sweep
@@ -211,6 +211,8 @@ class Result:
     reconstruction: bool           # super_delta < -tolerance
     super_layers: int | None       # N3 = slab.symmetric_layers from N*; None without a
                                    # supercell, or when no slab has a face involution
+    vacuum_errors: tuple = ()      # ((vacuum, height, why), ...): the relaxes of the descent that
+                                   # failed after the loss (not in vacuum_points; only reported)
     bulk_magnetization: float | None = None   # absolute magnetization of the bulk reference
                                    # (Bohr mag. per cell), None if not computed
 
@@ -272,6 +274,7 @@ class Replay:
         self.relaxed = {}          # (layers, height) -> relaxed 1x1 Atoms, in walk order
         self.thick = {}            # layers -> thickness of the ideal slab (ideal_thickness)
         self.eps = None            # eV per atom, set by bulk()
+        self.failures = {}         # (phase, name) -> why, the failures tolerated by group
 
     # ----------------------------------------------------- one group of calculations
 
@@ -280,17 +283,29 @@ class Replay:
         (config.Config.scratch_folder), as XBulk. Used by _submit."""
         return self.config.scratch_folder / phase / name
 
-    def group(self, calcs):
+    def group(self, calcs, tolerate=False):
         """The outputs (parser.PwOutput) of calcs, in order, once all are good.
         As XBulk's Replay.group (same states, same log events, at most
         MAX_SUBMISSIONS submissions), with each calculation in its own phase
         folder: the missing ones are submitted as one job array per phase.
-        A calculation stopped by max_seconds is restarted (module docstring)."""
+        A calculation stopped by max_seconds is restarted (module docstring).
+        A failed one stops the run (Failed) at once; with tolerate=True (only the
+        vacuum descent; user, 2026-12-21) its output is None instead, the reason in
+        self.failures and in the log (FAILED, as always), and the caller decides
+        when the WHOLE group has ended."""
         if self.dry:
-            return self._read_only(calcs)
+            return self._read_only(calcs, tolerate)
         prefix = self.config.prefix
         outputs, missing, waiting = {}, [], False
         restarts = set()                   # keys of the calculations to restart
+
+        def failed(key, why):
+            """One calculation cannot give its result: stop the run, or note it."""
+            if not tolerate:
+                raise Failed(f"{key[0]}/{key[1]}: {why}")
+            outputs[key] = None
+            self.failures[key] = why
+
         for calc in calcs:
             key = (calc.phase, calc.name)
             if key in outputs:
@@ -315,14 +330,15 @@ class Replay:
                     why = f"stopped by max_seconds after {done} restarts (max_restarts)"
                     if not (last or "").startswith("FAILED"):
                         self.log.write(self.config, calc.phase, calc.name, f"FAILED {why}")
-                    raise Failed(f"{calc.phase}/{calc.name}: {why}")
+                    failed(key, why)
+                    continue
                 restarts.add(key)
                 missing.append(calc)
             elif submit is None or submit[0] < self.log.last_start(prefix):
                 times = self.log.submissions(prefix, calc.phase, calc.name)
                 if times >= MAX_SUBMISSIONS:
-                    raise Failed(f"{calc.phase}/{calc.name}: submitted {times} times "
-                                 f"(at most {MAX_SUBMISSIONS})")
+                    failed(key, f"submitted {times} times (at most {MAX_SUBMISSIONS})")
+                    continue
                 if all((c.phase, c.name) != key for c in missing):
                     missing.append(calc)
             else:
@@ -335,7 +351,7 @@ class Replay:
                         why += f"; slurm: {said}"
                 if not (last or "").startswith("FAILED"):
                     self.log.write(self.config, calc.phase, calc.name, f"FAILED {why}")
-                raise Failed(f"{calc.phase}/{calc.name}: {why}")
+                failed(key, why)
         if missing:
             self._submit(missing, restarts)
             waiting = True
@@ -343,15 +359,25 @@ class Replay:
             raise Wait
         return [outputs[(c.phase, c.name)] for c in calcs]
 
-    def _read_only(self, calcs):
+    def _read_only(self, calcs, tolerate=False):
         """group for a dry replay: the outputs if every calculation has a good
-        .pwo, otherwise Wait (self.pending says where). Nothing is written."""
+        .pwo, otherwise Wait (self.pending says where). Nothing is written.
+        tolerate, as group: None for a calculation that has certainly ended badly.
+        Without the log and squeue that is an output with a pw.x error or JOB DONE
+        (not a stop by max_seconds, which is restarted), or any bad or missing
+        one when the results file exists (the run went on without it)."""
         outputs = {}
+        over = output_module.results_path(self.config).exists()
         for calc in calcs:
             pwo = self.folder / calc.phase / calc.name / f"{calc.name}.pwo"
             output = read_output(pwo, calc.kind) if pwo.exists() else None
             if output is not None and output.ok:
                 outputs[(calc.phase, calc.name)] = output
+            elif tolerate and (over or (output is not None and not output.time_limit
+                                        and (output.error or output.finished))):
+                outputs[(calc.phase, calc.name)] = None
+                self.failures[(calc.phase, calc.name)] = \
+                    "; ".join(output.problems) if output else "no output"
         keys = {(c.phase, c.name) for c in calcs}
         if len(outputs) < len(keys):
             self.pending = (calcs[0].phase, len(outputs), len(keys))
@@ -464,14 +490,17 @@ class Replay:
                                    tuple(supercell), ideal=ideal, height=float(height))
         return self.calcs[key]
 
-    def points(self, calcs):
+    def points(self, calcs, tolerate=False):
         """Relax the slabs of calcs (one group) and return their Point. The
         relaxed 1x1 slabs are kept (self.relaxed) as starts of later relaxes.
         Point.vacuum: the gap of the RELAXED slab (c - its thickness), so that
         the vacua of the descent, all started from one relaxed slab, differ by
-        exactly vacuum_step."""
+        exactly vacuum_step. tolerate: as group, None for a failed relax."""
         out = []
-        for calc, output in zip(calcs, self.group(calcs)):
+        for calc, output in zip(calcs, self.group(calcs, tolerate)):
+            if output is None:
+                out.append(None)
+                continue
             relaxed = calc.atoms.copy()
             labels = [label for label, _ in output.positions]
             if labels != relaxed.get_chemical_symbols():
@@ -527,36 +556,47 @@ class Replay:
     def vacuum_descent(self, reference, slab_fit):
         """Step 2: the vacuum of N* reduced by vacuum_step at a time, from the
         slab `reference` (N* in the cell of the last layer sweep, vacuum V0,
-        reused). VACUUM_BATCH vacua per group, each relax from the relaxed
-        reference placed in the smaller cell; stops at the first vacuum outside
-        the tolerance of sigma(reference) or of sigma_fit
-        (convergence.first_failure), or when the next vacuum would be <= 0.
-        Returns (points, V0 first; index of V*; index of the first failure or None)."""
+        reused) down to minimum_vacuum (V0 - k step >= minimum_vacuum), every
+        vacuum in ONE group: one job array, one wait in the queue (user,
+        2026-12-21). Each relax starts from the relaxed reference placed in
+        the smaller cell. Judged from the largest vacuum down
+        (convergence.first_failure: sigma(reference) and sigma_fit), when the whole
+        group has ended. A failed relax before the convergence is lost stops the
+        run, V* would depend on it; after the loss it is only reported.
+        If not even one step fits above minimum_vacuum nothing is computed.
+        Returns (points, V0 first, without the failed relaxes; index of V*;
+        index of the first vacuum out of the tolerance or None; the failed
+        relaxes as Result.vacuum_errors)."""
         config = self.config
         tol, step = config.sigma_tol, config.vacuum_step
         base = reference.relaxed
         v0 = reference.height - thickness(base)
-        points, failed, k = [reference], None, 1
-        while True:
-            ks = [j for j in range(k, k + VACUUM_BATCH) if v0 - j * step > 1e-9]
-            if not ks:
-                break
-            batch = self.points([self.calc("2_vacuum", reference.layers,
-                                           reference.height - j * step, base=base)
-                                 for j in ks])
-            points += batch
-            f = first_failure([p.sigma * 1000 for p in batch], reference.sigma * 1000,
-                              slab_fit.sigma * 1000, tol)
-            if f is not None:
-                failed = len(points) - len(batch) + f
-                break
-            k += VACUUM_BATCH
-        chosen = failed - 1 if failed is not None else len(points) - 1
+        n = max(0, int(np.floor((v0 - config.minimum_vacuum) / step + 1e-9)))
+        if n == 0:
+            return [reference], 0, None, ()
+        calcs = [self.calc("2_vacuum", reference.layers, reference.height - k * step, base=base)
+                 for k in range(1, n + 1)]
+        found = self.points(calcs, tolerate=True)
+        f = first_failure([None if p is None else p.sigma * 1000 for p in found],
+                          reference.sigma * 1000, slab_fit.sigma * 1000, tol)
+        if f is not None and found[f] is None:
+            if self.dry:                       # its state is not certain without the log
+                self.pending = ("2_vacuum", sum(p is not None for p in found), n)
+                raise Wait
+            key = (calcs[f].phase, calcs[f].name)
+            raise Failed(f"{key[0]}/{key[1]}: {self.failures[key]} (needed: every larger "
+                         "vacuum is within the tolerance)")
+        # every None is after f: the indices up to the loss are those of `found` + 1
+        points = [reference] + [p for p in found if p is not None]
+        errors = tuple((v0 - k * step, calc.height, self.failures[(calc.phase, calc.name)])
+                       for k, (calc, p) in enumerate(zip(calcs, found), start=1) if p is None)
+        failed = None if f is None else f + 1
+        chosen = len(points) - 1 if failed is None else failed - 1
         self.records.append(Record("2_vacuum", "vacuum_sigma", tuple(points), chosen,
                                    tolerance=tol,
                                    references=((f"σ({reference.layers}, V0)", reference.sigma),
                                                ("σ_fit", slab_fit.sigma))))
-        return points, chosen, failed
+        return points, chosen, failed, errors
 
     # ------------------------------------------------------------------- the walk
 
@@ -576,7 +616,7 @@ class Replay:
         n_star = layer_points[i].layers
 
         # 2. the vacuum descent at N*
-        vacuum_points, j, failed = self.vacuum_descent(layer_points[i], slab_fit)
+        vacuum_points, j, failed, errors = self.vacuum_descent(layer_points[i], slab_fit)
         final = vacuum_points[j]
         v_star = final.vacuum
 
@@ -608,7 +648,7 @@ class Replay:
             bulk_nosym=self.bulk_nosym, grid=self.grid, grid_super=self.grid_super,
             area=self.area, layer_points=tuple(layer_points), layer_height=height,
             sweeps=extra + 1, fit=slab_fit, fit_points=window,
-            vacuum_points=tuple(vacuum_points), vacuum_failed=failed, layers=n_star,
+            vacuum_points=tuple(vacuum_points), vacuum_failed=failed, vacuum_errors=errors, layers=n_star,
             vacuum=v_star, layers_max=layer_points[-1].layers, final=final,
             super_final=super_final, super_reference=super_reference,
             super_delta=delta, reconstruction=reconstruction, super_layers=super_n,

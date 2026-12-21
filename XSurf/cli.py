@@ -54,7 +54,8 @@ def cmd_show(args, run=subprocess.run):
     Default N: the first number of layers of the sweep; default V: the vacuum
     that slab has in the cell of the first layer sweep (the thickest slab with
     starting_vacuum, workflow.Replay.layer_sweep). Also printed: that cell
-    and the vacuum of each N in it."""
+    and the vacuum of each N in it, and how many relaxes the vacuum descent
+    of each possible N* takes (workflow.Replay.vacuum_descent)."""
     config = load_config(args.file)
     surface = config.surface
     oriented = orient(config.structure, surface.miller)
@@ -73,6 +74,11 @@ def cmd_show(args, run=subprocess.run):
     print(f"\nfirst layer sweep: one cell, c = {height:.4f} A ({values[-1]} layers + "
           f"{config.starting_vacuum:g} A); vacuum per N: "
           + ", ".join(f"{n}: {height - thickness(n):.2f}" for n in values))
+    steps = {n: max(0, int((height - thickness(n) - config.minimum_vacuum) / config.vacuum_step
+                           + 1e-9)) for n in values}
+    print(f"vacuum descent: from the vacuum of N* above to {config.minimum_vacuum:g} A by "
+          f"{config.vacuum_step:g} A, in one job array; relaxes if N* is "
+          + ", ".join(f"{n}: {k}" for n, k in steps.items()))
     one, big, bulk, nosym = kpoint_grids(build_atoms(config.structure).cell.array, config.kpoints,
                                          slab.cell.array, oriented_bulk(oriented).cell.array,
                                          surface.supercell)
