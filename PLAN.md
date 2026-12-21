@@ -7,13 +7,12 @@ there, and its lattice, ecutwfc, dual and k-point grid are the input here.
 Details: [docs/slab_generation.md](docs/slab_generation.md) (the slab from the Miller indices),
 [docs/surface_energy.md](docs/surface_energy.md) (σ, the fit, the relaxation analysis).
 
-Status (2026-12-21): the range of the vacuum descent (`minimum_vacuum`), its single job array and
-its failures, σ default 1 meV/Å² (user; section 2), committed; species tags for magnetic order
-(section 4 and docs/slab_generation.md, section 12), committed; the search for reconstructions with
-several rattles (section 2, step 3), awaiting the user's commit. Before: the
-sweep design of 2026-12-18 (layer sweep in ONE cell, extra sweeps in taller cells, vacuum descent at
-N*, no recheck) and everything before. On the cluster `prove_XSurf/Au_111_us_v3` (does the one cell reduce the oscillation of
-σ(N)?).
+Status (2026-12-21, commit 1f8a703): everything written is committed: the sweep design of 2026-12-18
+(layer sweep in ONE cell, taller cells if no N*, vacuum descent), `minimum_vacuum` and σ default 1 meV/Å²
+(section 2), species tags and moments per atom (section 4; docs/slab_generation.md, section 12), the
+search for reconstructions with several rattles (section 2, step 3). None of it has run with a real pw.x
+yet. Next: the runs listed in TESI/prove_XSurf/NOTES_2026-12-21.md, first of all
+`Au_111_us_v3` (does the one cell reduce the oscillation of σ(N)?).
 
 ---
 
@@ -295,7 +294,7 @@ For every magnetic system the results give the moments of the final slab, plane 
    `examples/Au_111.yaml`; tests of the geometry (docs/slab_generation.md, section 8 table).
 2. slurm + log (copied).
 3. convergence + surface + workflow + fake cluster (fake pw.x: E(N) = N ε + 2Aσ + c e^(−N/λ), and a
-   fake reconstruction in the 2x2, detected by step 4); tests of σ on the real Au data
+   fake reconstruction in the 2x2, detected by the supercell step); tests of σ on the real Au data
    (`Au_Interface/slab_layers_vacuum_conv/layers_convergence.dat`).
 4. daemon + cli (copied, + show).
 5. output + README.md (user guide).
@@ -309,8 +308,9 @@ Second round (2026-12-16, prove_XSurf/README.md, inputs filled from the newest p
 `Au_111_us` and `Au_211_us` (Au_fcc_us: a 4.16376, 60 Ry, k 18; 211 stage 2 with
 `bulk_reference: primitive`), `Ni_111_nc` (Ni_fcc_novdw: a 3.52480 from the BM fit of its E(V),
 120 Ry, k 15, noncollinear; `Ni_111_us` not runnable: Ni_fcc_us failed in the cutoff sweep),
-`Si_001` (Si_diamond: a 5.46885, 35 Ry, k 10; the only test of step 4). Main goal: the
+`Si_001` (Si_diamond: a 5.46885, 35 Ry, k 10; the only test of the supercell). Main goal: the
 layer rule against σ(last) and the fit (columns `fit N..` and `dev` of the layer table).
+Current list of runs (2026-12-21): `TESI/prove_XSurf/NOTES_2026-12-21.md`.
 Then the error-handling phase, as XBulk.
 
 ## 8. Open points for the discussion of step 0
@@ -318,4 +318,4 @@ Then the error-handling phase, as XBulk.
 Decided 2026-12-14: V_ref = middle of the vacuum range; layers from 1 (AAA, ABAB stackings);
 rattle on the 2 outer layers per face, symmetric on the two faces; convergence on σ only (work function maybe later); tolerance per surface atom, default 5 meV/atom (replaced 2026-12-15: σ in meV/Å², default 3, direct
 and fit).
-Nothing open: step 0 closed, next step 1.
+Nothing open: step 0 closed. (Kept as history: the current rules are in sections 1 and 2.)

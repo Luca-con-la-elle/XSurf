@@ -27,7 +27,7 @@ its modules copied and adapted (do not import from XBulk, do not change XBulk fr
 ## Where we are
 - 2026-12-15: steps 0-5 and the restarts committed; tolerance on σ in meV/Å² (`sigma_meV_A2`,
   default 3), layers converged on the direct σ AND the growing fits (299 tests; replaced on
-  2026-12-16, see below); conv_thr default 1e-8 as XBulk; committed. Never run on a real cluster: next the test cluster (TESI/prove_XSurf/README.md).
+  2026-12-16, see below); conv_thr default 1e-8 as XBulk; committed. First cluster runs on leonardo 2026-12-15 / 16 (TESI/prove_XSurf/README.md).
 - 2026-12-15: the daemon restarts itself when the package's files change (`daemon.code_mtime`,
   os.execv), ported from XBulk.
 - 2026-12-15 (later): magnetization rule "in doubt, start magnetic" (PLAN.md section 4, as
@@ -63,7 +63,7 @@ its modules copied and adapted (do not import from XBulk, do not change XBulk fr
   rattle symmetrized with `slab.face_involution` (S² = 1: one face studied, nothing imposed
   inside a face; the old S² ≠ 1 gave the N mod 4 minima of Si_001); results: σ against the 1x1
   at the same N, space groups, "convergence not verified"; note on inequivalent terminations.
-  The reconstruction study (seeds, terminations, its own convergence) is for later.
+  REPLACED 2026-12-21 (below): several seeds, always at N*, `symmetric_layers` removed.
 
 - 2026-12-16 (late): `qe.ions.upscale: 1` by default (`qe_input.DEFAULTS`, template, short): the user's conv_thr is kept for the whole relax (pw.x's 100 lowered it to conv_thr/100, below the noise floor of Au_111_smoke_v2).
 - 2026-12-16 (night): the empty `&FCP` and `&RISM` that ASE writes are removed from every pw.x input (`qe_input._drop_unused_namelists`; unknown to pw.x before 7.1, never used; the same in XBulk and XSurf).
@@ -101,7 +101,9 @@ its modules copied and adapted (do not import from XBulk, do not change XBulk fr
   array (`Replay.reconstruction`), `slab.rattle_modes`: both faces as images / one at a time when they
   differ; `surface.reconstruction_energy`, `group_minima`; `output.supercell_lines`: every rattle in
   a table, every distinct minimum below −tol with its structure; `symmetric_layers` removed. No
-  convergence in the supercell (user). Awaiting the user's commit.
+  convergence in the supercell (user). Committed (1f8a703).
+- **Next session: read TESI/prove_XSurf/NOTES_2026-12-21.md** (state, decisions, cluster runs to do, open points).
+  Nothing of 2026-12-18 / 21 has run with a real pw.x yet.
 - Jobs: 1 GPU, 8 CPUs, `pw.x -nk 1`, 2 hours (the user's practice): restarts do the rest.
 - The global log is ~/.xsurf/xsurf.log ($XSURF_HOME in the tests); job script variable $XSURF_NAME.
 
