@@ -87,7 +87,9 @@ class Model:
 
     def __init__(self, eps=-3.2, e_surface=0.35, relax_energy=0.02, contraction=0.98,
                  pressure=0.3, area=AREA_111, offset=None, bulk_moment=0.0, slab_moment=0.0,
-                 bulk_total=None, slab_total=None, bulk_sites=None, slab_sites=None):
+                 bulk_total=None, slab_total=None, bulk_sites=None, slab_sites=None, rattled=None):
+        # rattled(name of the calculation) -> meV per surface atom added to a supercell
+        self.rattled = rattled or (lambda name: 0.0)
         # moments per atom: slab_sites(species of the atoms, layers) -> one per atom
         self.bulk_sites, self.slab_sites = bulk_sites, slab_sites
         # total magnetizations: printed only if given (slab_total: of the layers)
@@ -108,7 +110,8 @@ def read_input(path):
             break
         label, *xyz = line.split()[:4]
         atoms.append((label, [float(x) for x in xyz]))
-    return {"calculation": re.search(r"calculation\s*=\s*'([\w-]+)'", text)[1],
+    return {"prefix": re.search(r"prefix\s*=\s*'([^']+)'", text)[1],
+            "calculation": re.search(r"calculation\s*=\s*'([\w-]+)'", text)[1],
             "restart": "restart_mode     = 'restart'" in text,
             "magnetic": "starting_magnetization" in text,
             "kpoints": tuple(int(n) for n in text.split("K_POINTS automatic\n")[1].split()[:3]),
@@ -168,6 +171,8 @@ def fake_output(model, inp, kind="ok"):
         supercell = int(round(abs(np.linalg.det(cell[:2, :2])) / model.area))
         layer_atoms = n / layers
         e = model.e_surface + model.offset(layers, round(vacuum, 1), supercell) / 1000
+        if supercell > 1:
+            e += model.rattled(inp["prefix"]) / 1000
         energy = n * model.eps + 2 * layer_atoms * e
         first = energy + 2 * layer_atoms * model.relax_energy * (0.1 if inp["restart"] else 1.0)
         if kind == "timeout":

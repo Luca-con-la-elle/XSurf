@@ -103,6 +103,7 @@ DEFAULT_SIGMA_TOL = 1.0
 DEFAULT_MAX_EXTRA = 3
 DEFAULT_VACUUM_STEP = 1.0      # Angstrom, the step of the vacuum descent (user, 2026-12-18)
 DEFAULT_RATTLE = 0.05          # Angstrom, largest random displacement in the supercell
+DEFAULT_RATTLES = 5            # rattles of the supercell, each with its own seed (user, 2026-12-21)
 DEFAULT_RATTLE_LAYERS = 2      # outer layers per face that are rattled (at most N // 2)
 
 # Values of surface.bulk_reference: the cell of the scf that gives eps_bulk, the
@@ -152,6 +153,8 @@ class Surface:
     supercell: tuple               # (s1, s2): (1, 1) = the primitive 1x1 cell
     rattle: float                  # Angstrom, supercell only
     rattle_layers: int             # outer layers per face that are rattled
+    rattles: int = DEFAULT_RATTLES # how many rattles, each its own seed (per face when the two
+                                   # faces are different: slab.rattle_modes)
     bulk_reference: str = DEFAULT_BULK_REFERENCE   # one of BULK_REFERENCES (workflow.Replay)
     miller_cell: tuple | None = None   # three rows, Angstrom: the cell the indices refer to when
                                    # it is not the one of "structure" (a magnetic cell: slab.miller_reference)
@@ -388,6 +391,7 @@ def _surface(data):
                    supercell=supercell,
                    rattle=float(data.get("rattle", DEFAULT_RATTLE)),
                    rattle_layers=int(data.get("rattle_layers", DEFAULT_RATTLE_LAYERS)),
+                   rattles=int(data.get("rattles", DEFAULT_RATTLES)),
                    bulk_reference=reference,
                    miller_cell=tuple(tuple(float(x) for x in row) for row in data["miller_cell"])
                    if "miller_cell" in data else None)
@@ -424,7 +428,7 @@ def load_config(path, check_pseudos=True):
     the bulk k-point grid respects the lattice symmetry. Relative folders start
     from the folder of the YAML. Optional entries get their default: prefix
     (file name), starting_magnetization ({}), magnetization_angles ({}), surface.termination (0),
-    supercell ([1, 1]), rattle, rattle_layers, bulk_reference (oriented),
+    supercell ([1, 1]), rattles (5), rattle, rattle_layers, bulk_reference (oriented),
     sigma_meV_A2 (1), vacuum_step (1 A), max_extra (3),
     max_restarts (10), thresholds (THRESHOLDS), qe ({}), run_dir (the
     YAML's folder). Used by cli.py and daemon.beat.

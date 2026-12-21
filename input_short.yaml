@@ -31,7 +31,8 @@ surface:                           # R
   miller:                          #    [h, k, l] on the conventional cell; hex also [h, k, i, l]
   miller_cell:                     # O  3 rows, Angstrom: the cell of the indices, if structure is a magnetic cell (NiO)
   termination: 0                   # O  plane index (XSurf show lists them)
-  supercell: [1, 1]                # O  [s1, s2]: final rattled relax: reconstruction? (detection only)
+  supercell: [1, 1]                # O  [s1, s2]: rattled relaxes of the final slab: reconstructions? (detection only)
+  rattles: 5                       # O  how many, different seeds (per face, if the two faces are different)
   rattle: 0.05                     # O  Angstrom, supercell only
   rattle_layers: 2                 # O  outer layers per face that are rattled
   bulk_reference: oriented         # O  oriented (k errors cancel, costly) | primitive (your grid, cheap, drift in N)

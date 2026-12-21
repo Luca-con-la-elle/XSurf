@@ -64,13 +64,13 @@ def test_results_file_with_reconstruction(make_config, cluster):
         return basic(layers, vacuum, supercell) + (-15.0 if supercell > 1 else 0.0)
     config = make_config(surface={"miller": [1, 1, 1], "supercell": [2, 2]})
     status, result, _ = run_to_end(config, cluster, Model(offset=offset))
-    assert status == "done" and result.reconstruction
+    assert status == "done" and all(r.delta < -config.sigma_tol for r in result.rattles)
     text = results_path(config).read_text()
-    assert "== Supercell 2x2: is there a reconstruction? (outer layers rattled by 0.05 A" in text
-    assert "supercell - 1x1: -2.081 meV/A^2" in text
-    assert "RECONSTRUCTION: the 2x2 surface is lower. Its convergence in layers and vacuum " \
-        "is NOT verified" in text
-    assert "space group (spglib, 0.01 A): ideal " in text
+    assert "== Supercell 2x2: is there a reconstruction? ==" in text
+    assert "5 rattles with different seeds: the outer 2 layers displaced by up to 0.05 A" in text
+    assert "Dsigma = -2.081 meV/A^2, both faces, as images of each other" in text
+    assert "RECONSTRUCTION: 1 distinct minimum lower than the 1x1 by more than 0.5 meV/A^2. " \
+        "Convergence in layers and vacuum NOT verified" in text
     assert "supercell 4 4 1" in text
 
 

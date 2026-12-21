@@ -58,7 +58,7 @@ def test_whole_run(make_config, cluster):
     # relaxation energy: 20 meV per surface atom, only for relaxes from the ideal slab
     assert result.layer_points[0].relaxation * AREA_111 == pytest.approx(0.02, abs=1e-6)
     assert all(p.relaxation is None for p in result.vacuum_points[1:])
-    assert result.super_final is None and not result.reconstruction
+    assert result.rattles == () and result.rattle_errors == ()
     assert list(phases(config)) == ["0_bulk", "1_layers_p1", "2_vacuum"]
     assert Log().entries[-1][3].startswith("DONE ")
     run_log = (config.run_folder / "Au.log").read_text().splitlines()
@@ -260,33 +260,124 @@ def test_restart_of_a_vacuum_relax(make_config, cluster):
     assert any(" restart 1" in e for _, ph, _, e in Log().entries if ph == "2_vacuum")
 
 
+SUPER = {"miller": [1, 1, 1], "supercell": [2, 2]}
+
+
 def test_supercell_without_reconstruction(make_config, cluster):
-    config = make_config(surface={"miller": [1, 1, 1], "supercell": [2, 2]})
+    """Five rattles of the final slab in one job array, seeds 1 ... 5, the k-points of
+    the 1x1 folded; the same energy as the 1x1: one minimum, no reconstruction, and
+    only one structure in the results."""
+    config = make_config(surface=SUPER)
     status, result, _ = run_to_end(config, cluster, Model(offset=basic))
     assert status == "done"
     assert result.grid == (8, 8, 1) and result.grid_super == (4, 4, 1)
-    assert result.super_delta == pytest.approx(0.0, abs=1e-3)
-    assert not result.reconstruction and result.super_layers == result.layers
-    assert result.super_reference is result.final
-    assert len(result.super_final.relaxed) == 4 * result.final.n_atoms
-    assert list(phases(config))[-1] == "3_super"
+    assert [(r.number, r.face) for r in result.rattles] == [(k, "both") for k in range(1, 6)]
+    assert [len(g) for name, g in cluster.submitted if "3_super" in name] == [5]
+    assert all("_2x2_r" in name for name in phases(config)["3_super"])
+    assert all(abs(r.delta) < 1e-3 and r.minimum == 1 for r in result.rattles)
+    for r in result.rattles:                      # the slab (N*, V*) itself, never another N
+        assert (r.point.layers, r.point.height) == (result.layers, result.final.height)
+        assert len(r.point.relaxed) == 4 * result.final.n_atoms
+    starts = [r.point.start.positions for r in result.rattles]
+    assert not any(np.allclose(a, b) for a, b in zip(starts, starts[1:]))
+    text = (config.run_folder / "Au_results.txt").read_text()
+    section = text.split("== Supercell 2x2")[1].split("== Parameters")[0]
+    assert "no reconstruction found" in section and "RECONSTRUCTION" not in section
+    assert section.count("CELL_PARAMETERS") == 1 and "found by rattle 1, 2, 3, 4, 5" in section
 
 
-def test_supercell_reconstruction_is_only_detected(make_config, cluster):
-    """In the 2x2 the surface reconstructs (15 meV per surface atom lower):
-    detected at (N*, V*) and reported; no convergence in the supercell
-    (user, 2026-12-16: a separate study), so even a reconstruction that would
-    need more layers ends the run at step 3."""
-    def offset(layers, vacuum, supercell):
-        extra = (-15.0 - (10.0 if layers >= 9 else 0.0)) if supercell > 1 else 0.0
-        return basic(layers, vacuum, supercell) + extra
-    config = make_config(surface={"miller": [1, 1, 1], "supercell": [2, 2]})
-    status, result, _ = run_to_end(config, cluster, Model(offset=offset))
+def by_rattle(values):
+    """Model.rattled from {"r1": meV per surface atom, "r2_top": ...}."""
+    return lambda name: next((v for key, v in values.items() if f"_{key}_k_" in name), 0.0)
+
+
+def test_every_distinct_minimum_is_reported(make_config, cluster):
+    """Rattles 1 and 4 in one minimum (-15 meV per surface atom), 3 in another (-10), 2 and
+    5 back to the 1x1: two reconstructions, each once with its structure."""
+    model = Model(offset=basic, rattled=by_rattle({"r1": -15, "r4": -15.1, "r3": -10}))
+    config = make_config(surface=SUPER)
+    status, result, _ = run_to_end(config, cluster, model)
     assert status == "done"
-    assert result.reconstruction and result.super_delta == pytest.approx(-15.0 / AREA_111, abs=1e-3)
-    assert result.super_layers == result.layers
-    supercells = [name for name in phases(config)["3_super"] if "_2x2_" in name]
-    assert len(supercells) == 1 and not any(name.startswith("5_") for name in phases(config))
+    assert result.rattles[0].delta == pytest.approx(-15 / AREA_111, abs=1e-3)
+    assert [r.minimum for r in result.rattles] == [1, 3, 2, 1, 3]
+    text = (config.run_folder / "Au_results.txt").read_text()
+    section = text.split("== Supercell 2x2")[1].split("== Parameters")[0]
+    assert "RECONSTRUCTION: 2 distinct minima lower than the 1x1" in section
+    assert section.count("CELL_PARAMETERS") == 2
+    assert "found by rattle 1, 4; " in section and "found by rattle 3; " in section
+
+
+def test_small_gain_is_only_in_the_table(make_config, cluster):
+    """Below the tolerance (0.5 meV/A^2 = 3.6 meV per surface atom) nothing is declared,
+    but the difference is shown."""
+    config = make_config(surface=SUPER)
+    run_to_end(config, cluster, Model(offset=basic, rattled=by_rattle({"r2": -2})))
+    text = (config.run_folder / "Au_results.txt").read_text()
+    assert "no reconstruction found" in text and f"{-2 / AREA_111:+.3f}" in text
+
+
+def test_different_faces_one_at_a_time(make_config, cluster):
+    """Si(111) with N odd: the same seeds on the top and on the bottom face, 2 x 5
+    relaxes in one array. Only the bottom one reconstructs; its gain is divided by ONE
+    face: 2 faces x 4 cells x 10 meV over 4 cells and 1 face = 20 meV per surface cell."""
+    from XSurf import output, workflow
+    config = make_config(
+        structure={"bravais": "fcc", "a": 5.469, "positions_crystal": [
+            ["Au", 0, 0, 0], ["Au", 0.25, 0.25, 0.25]]},
+        surface={**SUPER, "rattles": 3},
+        convergence={"layers": {"start": 5, "step": 2, "nstep": 4}, "starting_vacuum": 12.0,
+                     "minimum_vacuum": 12.0, "vacuum_step": 5.0, "sigma_meV_A2": 0.5})
+    area = 5.469 ** 2 * np.sqrt(3) / 4
+    model = Model(area=area, rattled=by_rattle({"r1_bottom": -10, "r3_bottom": -10}))
+    status, result, _ = run_to_end(config, cluster, model)
+    assert status == "done", result
+    assert result.layers % 2 == 1
+    assert [(r.number, r.face) for r in result.rattles] == [
+        (k, f) for f in ("top", "bottom") for k in (1, 2, 3)]
+    assert [len(g) for name, g in cluster.submitted if "3_super" in name] == [6]
+    lower = [(r.number, r.face) for r in result.rattles if r.delta < -config.sigma_tol]
+    assert lower == [(1, "bottom"), (3, "bottom")]
+    assert result.rattles[3].delta == pytest.approx(-20 / area, abs=1e-3)
+    text = output.results_path(config).read_text()
+    assert "NOT equivalent: rattled one at a time" in text
+    assert "relaxation of the bottom face" in text and "RECONSTRUCTION: 1 distinct minimum" in text
+    dry = workflow.Replay(config, None, {}, None, dry=True).walk()
+    assert [r.delta for r in dry.rattles] == [r.delta for r in result.rattles]
+
+
+def test_other_face_that_moves(make_config, cluster):
+    """The face left alone moved sideways: a NOTE, the gain may be of two faces."""
+    from dataclasses import replace
+    from XSurf import output
+    from XSurf.slab import orient_config
+    config = make_config(surface=SUPER)
+    _, result, _ = run_to_end(config, cluster, Model(offset=basic))
+    first = replace(result.rattles[0], face="top", other_face=0.3)
+    text = "\n".join(output.supercell_lines(config, orient_config(config),
+                                            replace(result, rattles=(first,))))
+    assert "NOTE: the face that was not rattled moved sideways too" in text and "1 top (0.30 A)" in text
+
+
+@pytest.mark.parametrize("what", ["error", "lost"])
+def test_failed_rattle_is_reported(make_config, cluster, what):
+    """One rattle fails: the others are judged, the failure is in the results (user)."""
+    from XSurf.workflow import Replay
+    config = make_config(surface=SUPER)
+    bad = lambda folder: what if "_2x2_r2_" in folder.name else "ok"   # noqa: E731
+    status, result, _ = run_to_end(config, cluster, Model(offset=basic), kind=bad)
+    assert status == "done" and [r.number for r in result.rattles] == [1, 3, 4, 5]
+    assert result.rattle_errors[0][:2] == (2, "both")
+    assert "     2   both  FAILED: " in (config.run_folder / "Au_results.txt").read_text()
+    dry = Replay(config, None, {}, None, dry=True).walk()
+    assert len(dry.rattles) == 4 and len(dry.rattle_errors) == 1
+
+
+def test_every_rattle_failed(make_config, cluster):
+    config = make_config(surface={**SUPER, "rattles": 2})
+    bad = lambda folder: "error" if "_2x2_" in folder.name else "ok"   # noqa: E731
+    status, why, _ = run_to_end(config, cluster, Model(offset=basic), kind=bad)
+    assert status == "failed" and "3_super: every rattle failed" in why and "pw.x error" in why
+    assert [len(g) for name, g in cluster.submitted if "3_super" in name] == [2]
 
 
 def test_failure_and_restart(make_config, cluster):
@@ -442,33 +533,3 @@ def test_primitive_bulk_reference(make_config, cluster):
     # the fcc primitive cell: one atom, the vectors (a/2)(0, 1, 1) and permutations
     assert "nat              = 1" in text and "2.04000000" in text
     assert "nosym" not in text and "tstress          = .true." in text
-
-
-def test_supercell_at_the_first_symmetric_slab(make_config, cluster, monkeypatch):
-    """N* whose faces are not images through an involution (e.g. hcp(10-10)
-    with N odd): step 3 goes to the next N that has one (slab.symmetric_layers),
-    and compares with the 1x1 at that same N (2026-12-16)."""
-    import XSurf.workflow as workflow
-    monkeypatch.setattr(workflow, "symmetric_layers", lambda oriented, t, n, s: n + 1)
-    config = make_config(surface={"miller": [1, 1, 1], "supercell": [2, 2]})
-    status, result, _ = run_to_end(config, cluster, Model(offset=basic))
-    assert status == "done"
-    assert result.super_layers == result.layers + 1
-    assert result.super_reference.layers == result.layers + 1
-    assert result.super_final.layers == result.layers + 1
-    assert result.super_delta == pytest.approx(0.0, abs=1e-3)
-    text = (config.run_folder / f"{config.prefix}_results.txt").read_text()
-    assert f"at {result.layers + 1} layers, not {result.layers}: the first number" in text
-
-
-def test_supercell_without_a_symmetric_slab(make_config, cluster, monkeypatch):
-    """No slab from N* on with an involution (a compound whose faces always
-    differ): no supercell, a note in the results."""
-    import XSurf.workflow as workflow
-    monkeypatch.setattr(workflow, "symmetric_layers", lambda oriented, t, n, s: None)
-    config = make_config(surface={"miller": [1, 1, 1], "supercell": [2, 2]})
-    status, result, _ = run_to_end(config, cluster, Model(offset=basic))
-    assert status == "done" and result.super_final is None and result.super_layers is None
-    assert "3_super" not in phases(config)
-    text = (config.run_folder / f"{config.prefix}_results.txt").read_text()
-    assert "not computed: no slab from N* on has two faces" in text

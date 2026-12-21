@@ -99,3 +99,15 @@ def test_relaxation_sees_asymmetry_and_lateral_shifts():
     assert result.asymmetry > 1
     # the slab's mean lateral shift is removed: 6 atoms, one moved by 0.1
     assert result.planes[0].lateral == pytest.approx(0.1 * 5 / 6)
+
+
+def test_reconstruction_energy_and_minima():
+    """Delta sigma per rattled face; equal minima: same face, same group, within 0.1."""
+    from XSurf.surface import group_minima, reconstruction_energy
+    assert reconstruction_energy(-40.8, 4, -10.0, 5.0, 2) == pytest.approx(-0.02)
+    assert reconstruction_energy(-40.8, 4, -10.0, 5.0, 1) == pytest.approx(-0.04)
+    found = [("both", 0.0, "a"), ("both", -5.0, "a"), ("both", -4.95, "a"), ("both", -4.95, "b"),
+             ("top", -5.0, "a"), ("both", -4.85, "a")]
+    numbers = group_minima(found)
+    assert numbers[1] == numbers[2] and len(set(numbers)) == 5
+    assert group_minima([]) == []

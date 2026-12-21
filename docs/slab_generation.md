@@ -287,9 +287,23 @@ All checked by tests/test_slab.py (lengths, angles, spacings, letters, kinds).
     2, R² = C2) → in-plane displacements projected away, no dimers, 131 = the 1x1; N ≡ 3 mod 4
     (orbits of 4) → atoms of the same face tied, flat dimers, 85. With an involution every N has
     the same freedom (the odd ones use a diagonal 2-fold axis in the plane).
-  - **Slabs without an involution** (faces that are different surfaces: hcp(10-10) with N odd, a
-    compound whose faces differ): no rattle; the supercell step uses the first N ≥ N* that has
-    one (`slab.symmetric_layers`), or none (a note).
+  - **Several rattles** (user, 2026-12-21): `surface.rattles` (5) seeds, all relaxed. A relax goes
+    to the nearest minimum: other starts, other minima.
+  - **Slabs without an involution** (`slab.rattle_modes`): nothing can tie the two faces, so one face
+    at a time is rattled, the other relaxes from the 1x1. With n = N·M cells, A the 1x1 area and
+    ΔE = E(NxM) − n E(1x1) (same atoms: ε cancels):
+
+    | faces | rattled | Δσ |
+    |---|---|---|
+    | images through S, S² = 1 | both, d(S i) = R d(i) | ΔE / (2 n A) |
+    | different (Si(111), hcp(10-10) with N odd; GaAs(001)) | top, then bottom, same seeds | ΔE / (n A), of that face |
+    | equivalent only through S² ≠ 1 (GaAs(110), N even: a glide) | top (the bottom is the same) | ΔE / (n A) |
+
+    Why not both different faces at once: ΔE = n A (Δσ_top + Δσ_bottom), so ΔE / (2 n A) is their
+    average: if one reconstructs by 1.5 meV/Å² and the other does not, it shows 0.75, below a
+    tolerance of 1. For one face at a time the vectors go from the outermost plane inwards, z out of
+    the slab: a seed is the same displacement on the two faces. The face left alone may
+    reconstruct by itself (no symmetry holds it): its lateral displacement is checked.
   Why only the outer layers is enough: pw.x finds the symmetry of the whole cell, so breaking it in
   one layer removes it everywhere; the forces on the inner atoms are then free, and they follow a
   reconstruction that involves the subsurface. The inner layers, already relaxed and bulk-like,

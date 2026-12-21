@@ -57,7 +57,7 @@ cp input_short.yaml Au_111.yaml        # the same entries, one-line comments
 | `structure` | the **bulk**, exactly as in XBulk: paste XBulk's lattice parameters (they must be the equilibrium ones of these settings) |
 | `pseudo_dir`, `pseudos`, `dual`, `spin`, `starting_magnetization` | as in XBulk; magnetization: **in doubt, start magnetic** (every value 0 means that a magnetic state can never appear; the results file tells you when the moment vanished) |
 | `ecutwfc`, `kpoints` | the values converged on the bulk (the grid of the primitive cell) |
-| `surface` | `miller` on the conventional cell (`[1,1,1]`, hexagonal also `[0,0,0,1]`); `termination`; `supercell` (`[2,2]` to look for reconstructions); `rattle`, `rattle_layers`; `bulk_reference` (`oriented`, or `primitive` to save time on difficult faces) |
+| `surface` | `miller` on the conventional cell (`[1,1,1]`, hexagonal also `[0,0,0,1]`); `termination`; `supercell` (`[2,2]` to look for reconstructions); `rattles` (how many, default 5), `rattle`, `rattle_layers`; `bulk_reference` (`oriented`, or `primitive` to save time on difficult faces) |
 | `convergence` | the layer sweep (start, step, nstep), `starting_vacuum` (Å, the vacuum of the thickest slab), `minimum_vacuum` (Å, from 0 to `starting_vacuum`: where the vacuum descent stops), `vacuum_step` (default 1 Å), `sigma_meV_A2` (default 1), `max_extra` (default 3 extra layer sweeps) |
 | `thresholds`, `qe` | pw.x settings, already at XSurf's defaults |
 | `outdir`, `cluster` | as in XBulk (`$XSURF_NAME` in the job script) |
@@ -89,6 +89,26 @@ Choose `termination` here when there is more than one (compounds, hcp(10-10), ..
   of two images; the slab is centred in the cell.
 - **Every slab is checked**: normal along G_hkl, in-plane vectors of the bulk lattice, primitive
   cell, c perpendicular, atoms on bulk sites. A failure is a bug of XSurf: tell its author.
+
+### Is there a reconstruction? (`surface.supercell`)
+
+With `supercell: [2, 2]` (or any N×M) XSurf takes the converged slab (N*, V*), repeats it, displaces
+the atoms of the outer layers at random and relaxes; `surface.rattles` times (default 5), each with
+its own seed, all in one job array.
+
+- **Equivalent faces** (most elements): the two faces are displaced as images of each other and stay so
+  in the relax: the same reconstruction on both, Δσ = [E − n E(1x1)] / (2 n A), n = N·M.
+- **Different faces** (Si(111) or hcp(10-10) with N odd, GaAs(001)): one face at a time, the same seeds:
+  twice the relaxes, and Δσ = [E − n E(1x1)] / (n A) is the gain of THAT face.
+- Equivalent faces that cannot be moved as images (GaAs(110) with N even): only the top one.
+
+`XSurf show --layers N` says which case a slab is and how many relaxes it takes. The results file has
+a table with Δσ of **every** rattle; rattles that end in the same minimum (same face and space group, Δσ
+within 0.1 meV/Å²) are counted once. Every distinct minimum lower than the 1x1 by more than
+`sigma_meV_A2` is a RECONSTRUCTION, with its structure; if there is none you get the lowest
+supercell only. A rattle that fails is reported and the others are judged; the run stops only if
+all fail. Limits: the supercell's own convergence in layers and vacuum is not checked, and a few rattles
+do not prove that no lower minimum exists.
 
 ### Antiferromagnets: tags
 
@@ -139,15 +159,7 @@ starting_magnetization: {Cr1: 0.5, Cr2: -0.5}
   `minimum_vacuum` with room for it. `XSurf show` prints how many relaxes each N would take.
 - The bulk reference: see below.
 - With a supercell, the 1x1 grid is rounded so that the supercell samples exactly the same
-  k-points: without a reconstruction it gives the same σ. A lower σ (by more than the
-  tolerance) is a reconstruction: reported, with the space groups of the ideal and relaxed
-  supercell and its structure; its convergence in layers and vacuum is NOT checked (a
-  separate study, user 2026-12-16).
-- The supercell studies **one face**: the two faces are displaced as images of each other
-  through an involution (inversion, mirror, 2-fold axis in the plane) and stay so in the
-  relax, so σ is that of one face, not the average of two reconstructions. If the N* slab
-  has no such symmetry (hcp(10-10) with N* odd), the first N > N* that has it is used.
-  One rattle: a lower (metastable-free) minimum may exist.
+  k-points: without a reconstruction it gives the same σ (see "Is there a reconstruction?").
 - **Terminations**: when (hkl) has more than one inequivalent termination (`XSurf show`
   lists them: hcp(10-10), compounds), each is a different surface with its own σ and
   reconstruction: one run per termination (`surface.termination`, a new prefix). The
@@ -260,7 +272,8 @@ output, the line of `slurm-<job>_<task>.out` that says why (time limit, memory, 
     magnetic moment of each atom (if any) with the bulk's, and
     its relaxation plane by plane (displacement from the bulk position, Δd_ij %, rumpling,
     lateral displacement, top/bottom asymmetry);
-  - the supercell (if asked): its σ against the 1x1 one, RECONSTRUCTION or not, its structure;
+  - the supercell (if asked): Δσ of every rattle against the 1x1, and the structure of every
+    reconstruction found (or of the lowest supercell);
   - k-point grids, ecutwfc / ecutrho / dual with what the UPF files suggest, the bulk
     reference (oriented or primitive: energy, pressure), tolerance, thresholds;
   - where the plots are, and the **cost**: per phase and for the run, *elapsed* (first
@@ -291,7 +304,7 @@ job.sh
 0_bulk/                          the bulk reference (scf): oriented or primitive cell
 1_layers_p1/ 1_layers_p2/ ...    the layer sweeps (p2, p3, ...: the extra ones, taller cells)
 2_vacuum/                        the vacuum descent
-3_super/                         the supercell (and the 1x1 at its N, if not N*)
+3_super/                         the rattled supercells (..._2x2_r<k>[_top|_bottom]_...)
 <phase>/<name>/<name>.pwi, .pwo  one folder per calculation
 plots/                           the plots (XSurf plot)
 <prefix>_results.txt

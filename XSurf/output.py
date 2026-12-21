@@ -20,10 +20,9 @@ before "DONE" in the log), as in XBulk. Plain text, for a person to read:
      when no vacuum lost it (user, 2026-12-18);
   6. the final slab, ready for pw.x (CELL_PARAMETERS, ATOMIC_POSITIONS in
      Angstrom), and its relaxation plane by plane (docs/surface_energy.md, section 8);
-  7. the supercell, if any (step 3, detection only): its surface energy
-     against the 1x1 one at the same layers (reconstruction?), the space
-     groups of the ideal and the relaxed supercell, its structure and
-     relaxation; the convergence of a reconstruction is not verified;
+  7. the supercell, if any (step 3, supercell_lines): how its faces were rattled,
+     a row per rattle, the structure of every distinct minimum lower than the 1x1
+     (reconstructions), or of the lowest supercell if there is none;
   8. the plots (plots.write: their folder and number, or why not made) and the
      cost (cost_lines: elapsed, running and compute time per phase, as XBulk);
   9. the parameters: k-point grids, ecutwfc, dual with the UPF note,
@@ -36,6 +35,7 @@ The UPF files are read here and only here, for the note on dual (as XBulk).
 import re
 import subprocess
 import time
+from dataclasses import replace
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 
@@ -48,7 +48,7 @@ from .kpoints import spacings
 from .parser import run_interval
 from .slab import build_slab, face_exchange, orient_config, repeat, surface_groups
 from .structure import labels
-from .surface import EV_PER_A2_IN_J_PER_M2, boettger, relaxation
+from .surface import EV_PER_A2_IN_J_PER_M2, SAME_MINIMUM, boettger, relaxation
 
 # Steps added on top of N_max by an extra layer sweep (workflow.EXTRA_STEPS; not
 # imported: workflow imports this module).
@@ -115,8 +115,8 @@ SYMPREC = 0.01
 
 def space_group(atoms):
     """The space group of a slab, e.g. "Pmmm (47)" (spglib, SYMPREC), or "?"
-    if spglib cannot tell. Used by text (step 4: ideal against relaxed supercell:
-    a reconstruction lowers or changes the symmetry)."""
+    if spglib cannot tell. Used by supercell_lines and
+    workflow.Replay.reconstruction (equal minima have the same one)."""
     try:
         name = spglib.get_spacegroup((atoms.cell.array, atoms.get_scaled_positions(),
                                       atoms.numbers), symprec=SYMPREC)
@@ -465,14 +465,15 @@ def text(config, result, plots=None):
             f"structure: {tuple(oriented.p)}")
     moments = [(bulk_label(config), result.bulk_magnetization),
                (f"slab {final.layers} layers {final.vacuum:.2f} A", final.magnetization)]
-    if result.super_final is not None:
+    if result.rattles:
         s1, s2 = surface.supercell
-        moments.append((f"slab {s1}x{s2}", result.super_final.magnetization))
+        lowest = min(result.rattles, key=lambda r: r.delta)
+        moments.append((f"slab {s1}x{s2} (the lowest)", lowest.point.magnetization))
     for line in magnetization_lines(config.spin, config.starting_magnetization, moments):
         add(line)
     # every relaxed slab, each once (V0 of the descent is a slab of the layer sweep)
     slabs = {p.name: p for p in (*result.layer_points, *result.vacuum_points,
-                                 result.super_reference, result.super_final) if p is not None}
+                                 *(r.point for r in result.rattles))}
     systems = [(bulk_label(config), [tag for tag, _ in config.structure.positions],
                 result.bulk_magnetization, result.bulk_total, result.bulk_sites)]
     systems += [(name, labels(p.relaxed), p.magnetization, p.total, p.sites) for name, p in slabs.items()]
@@ -588,38 +589,9 @@ def text(config, result, plots=None):
     add("relaxation (against the bulk positions):")
     _relaxation(add, relaxation(ideal, final.relaxed))
 
-    # 7. the supercell (step 3: detection only, workflow.Replay.walk)
-    s1, s2 = surface.supercell
-    if result.super_final is not None:
-        sp, ref = result.super_final, result.super_reference
-        add(f"\n== Supercell {s1}x{s2}: is there a reconstruction? (outer layers rattled by "
-            f"{surface.rattle:g} A, {surface.rattle_layers} per face, the two faces images of "
-            "each other) ==")
-        if sp.layers != result.layers:
-            add(f"at {sp.layers} layers, not {result.layers}: the first number of layers >= N* "
-                "whose two faces are images through an involution (one face studied, not an "
-                "average)")
-        add(f"1x1 at {ref.layers} layers, {ref.vacuum:.2f} A: sigma = {_sigma(ref.sigma)}")
-        add(f"{s1}x{s2}: sigma = {_sigma(sp.sigma)}   ({sp.per_atom:.2f} meV per surface atom)")
-        add(f"supercell - 1x1: {result.super_delta:+.3f} meV/A^2   tolerance {tol:g}")
-        ideal_super = ideal_slab(config, oriented, sp)
-        add(f"space group (spglib, {SYMPREC:g} A): ideal {space_group(ideal_super)}, "
-            f"relaxed {space_group(sp.relaxed)}")
-        if result.reconstruction:
-            add(f"RECONSTRUCTION: the {s1}x{s2} surface is lower. Its convergence in layers and "
-                "vacuum is NOT verified (a separate study); one rattle: a lower minimum may exist")
-        elif result.super_delta > tol:
-            add("NOTE: the supercell is HIGHER than the 1x1 slab: the rattled relax did not go "
-                "back to the 1x1 minimum (look at its relax)")
-        else:
-            add("no reconstruction found (same surface energy as the 1x1 slab)")
-        _structure(add, sp.relaxed)
-        add("relaxation (against the bulk positions):")
-        _relaxation(add, relaxation(ideal_super, sp.relaxed))
-    elif (s1, s2) != (1, 1):
-        add(f"\n== Supercell {s1}x{s2} ==")
-        add("not computed: no slab from N* on has two faces that are images through an "
-            "involution, so a rattle would study two different faces at once")
+    # 7. the supercell (step 3, workflow.Replay.reconstruction)
+    if result.rattles:
+        out.extend(supercell_lines(config, oriented, result))
 
     # 8. the parameters
     add("\n== Parameters ==")
@@ -630,7 +602,7 @@ def text(config, result, plots=None):
     grid = " ".join(map(str, result.grid))
     add(f"k-points: bulk {' '.join(map(str, config.kpoints))} -> slab 1x1 {grid}"
         + (f", supercell {' '.join(map(str, result.grid_super))}"
-           if result.super_final is not None else "")
+           if result.rattles else "")
         + f", {bulk_label(config)} {' '.join(map(str, result.bulk_grid))}"
         + (" (nosym)" if result.bulk_nosym else "") + ";  no shift")
     add("  slab spacings: " + ", ".join(f"{s:.4f}" for s in
@@ -658,6 +630,90 @@ def text(config, result, plots=None):
     add(plots_line(plots) if plots is not None else "plots: XSurf plot <file>.yaml")
     out.extend(cost_lines(config))
     return "\n".join(out) + "\n"
+
+
+# Angstrom: a face that was not rattled and moved sideways by more than this may have
+# reconstructed by itself (supercell_lines): the energy gain is then of two faces.
+OTHER_FACE = 0.1
+
+# What the rattles of each face are, for the results (slab.rattle_modes).
+FACES = {"both": "both faces, as images of each other", "top": "the top face only",
+         "bottom": "the bottom face only"}
+
+
+def supercell_lines(config, oriented, result):
+    """The section on the supercell (user, 2026-12-21): how the faces were rattled,
+    a row per rattle whatever its energy, then every distinct minimum lower than the
+    1x1 by more than the tolerance (RECONSTRUCTION) with its structure; if there is
+    none, only the lowest relaxed supercell. Used by text."""
+    out = []
+    add = out.append
+    surface, tol, final = config.surface, config.sigma_tol, result.final
+    s1, s2 = surface.supercell
+    rattles = result.rattles
+    faces = list(dict.fromkeys([r.face for r in rattles] + [f for _, f, _ in result.rattle_errors]))
+    add(f"\n== Supercell {s1}x{s2}: is there a reconstruction? ==")
+    add(f"start: the final slab ({final.layers} layers, vacuum {final.vacuum:.2f} A), {surface.rattles} "
+        f"rattles{' per face' if len(faces) > 1 else ''} with different seeds: the outer "
+        f"{surface.rattle_layers} layers displaced by up to {surface.rattle:g} A")
+    if "both" in faces:
+        add("the two faces are equivalent: rattled as images of each other (the same reconstruction "
+            "on both); Dsigma = [E - n E(1x1)] / (2 n A)")
+    elif len(faces) > 1:
+        add("the two faces are NOT equivalent: rattled one at a time with the same seeds; Dsigma = "
+            "[E - n E(1x1)] / (n A) is the gain of that face alone")
+    else:
+        add("the two faces are equivalent, but not through an involution: only the top one rattled; "
+            "Dsigma = [E - n E(1x1)] / (n A) is the gain of that face")
+    add(f"  (n = {s1 * s2} cells, A = area of the 1x1; same layers, cell height and k-points)")
+    add(f"1x1: sigma = {_sigma(final.sigma)};  space group {space_group(final.relaxed)} "
+        f"(spglib, {SYMPREC:g} A)")
+    add(f"{'rattle':>6s} {'face':>6s} {'Dsigma meV/A^2':>14s} {'slab sigma':>10s} {'minimum':>7s}  space group")
+    for r in rattles:
+        add(f"{r.number:6d} {r.face:>6s} {r.delta:+14.3f} {r.point.sigma * 1000:10.3f} {r.minimum:7d}"
+            f"  {r.group}" + ("  <- lower than the 1x1" if r.delta < -tol else ""))
+    for number, face, why in result.rattle_errors:
+        add(f"{number:6d} {face:>6s}  FAILED: {why}")
+    add(f"minimum: rattles with the same face and space group and Dsigma within {SAME_MINIMUM:g} "
+        "meV/A^2 are one minimum (1 = the lowest)")
+    moved = [r for r in rattles if r.other_face > OTHER_FACE]
+    if moved:
+        add("NOTE: the face that was not rattled moved sideways too (more than "
+            f"{OTHER_FACE:g} A) in: " + ", ".join(f"{r.number} {r.face} ({r.other_face:.2f} A)"
+                                                 for r in moved)
+            + ". It may have reconstructed by itself: that Dsigma is then the gain of two faces")
+    if all(r.delta > tol for r in rattles):
+        add("NOTE: every supercell is HIGHER than the 1x1 slab: the rattled relaxes did not go back "
+            "to the 1x1 minimum (look at them)")
+
+    # the lowest rattle of each minimum
+    best = {}
+    for r in sorted(rattles, key=lambda r: r.delta):
+        best.setdefault(r.minimum, r)
+    lower = [r for r in best.values() if r.delta < -tol]
+    if lower:
+        add(f"RECONSTRUCTION: {len(lower)} distinct minim{'um' if len(lower) == 1 else 'a'} lower than "
+            f"the 1x1 by more than {tol:g} meV/A^2. Convergence in layers and vacuum NOT verified in "
+            f"the supercell; {surface.rattles} rattles do not prove that a lower minimum does not exist")
+    else:
+        add(f"no reconstruction found: no supercell is lower than the 1x1 by more than {tol:g} "
+            "meV/A^2 (a smaller difference is in the table). The lowest one:")
+        lower = [min(rattles, key=lambda r: r.delta)]
+    for r in lower:
+        seeds = ", ".join(str(x.number) for x in rattles if x.minimum == r.minimum)
+        add(f"\n-- minimum {r.minimum}: Dsigma = {r.delta:+.3f} meV/A^2, {FACES[r.face]}; found by "
+            f"rattle {seeds}; {r.point.name}")
+        _structure(add, r.point.relaxed)
+        for line in site_lines(config, r.point.relaxed, r.point.sites, result.bulk_sites):
+            add(line)
+        change = relaxation(ideal_slab(config, oriented, r.point), r.point.relaxed)
+        if r.face == "bottom":
+            add("relaxation of the bottom face (against the bulk positions):")
+            change = replace(change, planes=change.bottom)
+        else:
+            add("relaxation (against the bulk positions):")
+        _relaxation(add, change)
+    return out
 
 
 def results_path(config):

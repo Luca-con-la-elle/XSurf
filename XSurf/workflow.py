@@ -32,13 +32,16 @@ The sequence (PLAN.md, section 2; the user's design of 2026-12-18):
      pass, with a note). Skipped, V* = V0, only if one step from V0 is already
      below minimum_vacuum. A relax that fails AFTER the convergence was lost
      does not stop the run: it cannot change V*                         2_vacuum
-  3. supercell (only if surface.supercell is not [1, 1]), DETECTION only
-     (2026-12-16): N3 = the first N >= N* whose faces are images through an
-     involution (slab.symmetric_layers: the rattle then studies ONE face);
-     (N3, V*) in the s1 x s2 cell from the relaxed 1x1 (N3, V*), outer layers
-     rattled (slab.rattle), relaxed; RECONSTRUCTION if its sigma is lower than
-     the 1x1's by more than the tolerance. Its convergence in layers and
-     vacuum is not checked: a separate study, later                         3_super
+  3. supercell (only if surface.supercell is not [1, 1]; user, 2026-12-21): the
+     final slab (N*, V*), never another N, repeated s1 x s2 and rattled
+     surface.rattles times (default 5) with different seeds, all in one job
+     array, relaxed. Faces images through an involution: both rattled as
+     images; different faces: one at a time, the same seeds (slab.rattle_modes).
+     Delta sigma against the 1x1 (surface.reconstruction_energy); equal minima
+     grouped (surface.group_minima); RECONSTRUCTION for every minimum lower than
+     the 1x1 by more than the tolerance. A rattle that fails is reported, the
+     run stops only if all fail. No convergence in layers and vacuum in the
+     supercell: DETECTION only                                              3_super
   -> Result, written by output.write in <run folder>/<prefix>_results.txt; DONE
 The recheck of the old step 3 ((N_max, V*) against (N*, V*)) was removed by the
 user on 2026-12-18: the descent already compares every vacuum with the largest one
@@ -93,10 +96,11 @@ from . import output as output_module      # `output` is also a pw.x output in R
 from .convergence import converged_layers, first_failure, fit_window, next_sweep
 from .parser import read_output
 from .qe_input import calculation_name, pw_input
-from .slab import (build_slab, kpoint_grids, orient_config, oriented_bulk, rattle, repeat,
-                   symmetric_layers)
+from .slab import (RATTLE_SEED, build_slab, kpoint_grids, orient_config, oriented_bulk, rattle,
+                   rattle_modes, repeat)
 from .structure import build_atoms, labels as species_labels
-from .surface import fit, per_surface_atom, surface_energy
+from .surface import (fit, group_minima, per_surface_atom, reconstruction_energy, relaxation,
+                      surface_energy)
 
 # Most submissions from scratch of one calculation (a failed calculation is
 # submitted again by a new "XSurf run"; restarts after max_seconds do not count).
@@ -186,6 +190,19 @@ class Point:
 
 
 @dataclass(frozen=True)
+class Rattle:
+    """A rattled and relaxed supercell. Made by Replay.reconstruction."""
+    number: int                    # k = 1, 2, ...: seed slab.RATTLE_SEED + k - 1
+    face: str                      # "both", "top" or "bottom" (slab.rattle_modes)
+    point: Point
+    delta: float                   # meV/A^2 of ONE face against the 1x1 (surface.reconstruction_energy)
+    group: str                     # space group of the relaxed supercell (output.space_group)
+    minimum: int                   # number of its minimum, 1 = the lowest (surface.group_minima)
+    other_face: float              # Angstrom: largest lateral displacement, against the 1x1, of
+                                   # the face that was NOT rattled (0 for "both")
+
+
+@dataclass(frozen=True)
 class Result:
     """What the run found. Made by Replay.walk; written by output.write."""
     eps_bulk: float                # eV per atom, bulk reference (surface.bulk_reference)
@@ -207,13 +224,8 @@ class Result:
     vacuum: float                  # V*
     layers_max: int                # N_max of the last sweep
     final: Point                   # the 1x1 slab at (N*, V*)
-    super_final: Point | None      # the supercell at (super_layers, V*), or None
-    super_reference: Point | None  # the 1x1 at (super_layers, V*): the comparison (final
-                                   # if super_layers == N*), or None
-    super_delta: float | None      # meV/A^2: sigma(supercell) - sigma(super_reference)
-    reconstruction: bool           # super_delta < -tolerance
-    super_layers: int | None       # N3 = slab.symmetric_layers from N*; None without a
-                                   # supercell, or when no slab has a face involution
+    rattles: tuple = ()            # Rattle, the relaxed supercells of step 3 (no supercell: ())
+    rattle_errors: tuple = ()      # ((number, face, why), ...): the rattles that failed
     vacuum_errors: tuple = ()      # ((vacuum, height, why), ...): the relaxes of the descent that
                                    # failed after the loss (not in vacuum_points; only reported)
     bulk_magnetization: float | None = None   # absolute magnetization of the bulk reference
@@ -275,7 +287,7 @@ class Replay:
             # with the slabs' (config.BULK_REFERENCES)
             self.bulk_atoms, self.bulk_grid, self.bulk_nosym = primitive, config.kpoints, False
         self.area = self.oriented.area
-        self.calcs = {}            # (layers, height, supercell) -> Calc, first request wins
+        self.calcs = {}            # (layers, height) -> Calc of a 1x1 slab, first request wins
         self.relaxed = {}          # (layers, height) -> relaxed 1x1 Atoms, in walk order
         self.thick = {}            # layers -> thickness of the ideal slab (ideal_thickness)
         self.eps = None            # eV per atom, set by bulk()
@@ -461,39 +473,32 @@ class Replay:
         return next((atoms for (n, _), atoms in reversed(list(self.relaxed.items()))
                      if n == layers), None)
 
-    def start(self, layers, height, supercell, base=None):
-        """The starting atoms of a relax in a cell of height `height` (module
-        docstring), whether they are the ideal slab (bulk positions, not
-        rattled: only then the first scf of the relax is the unrelaxed slab,
-        Point.relaxation), and the vacuum of the 1x1 start (c - its thickness).
-        base: a relaxed 1x1 slab to start from (the vacuum descent); otherwise
-        the relaxed slab with the same layers and height, else the last one with
-        the same layers (last_relaxed), else the ideal slab."""
-        if base is None:
-            base = self.relaxed.get((layers, round(height, 4)))
+    def start(self, layers, height, base=None):
+        """The starting atoms of the relax of a 1x1 slab in a cell of height
+        `height` (module docstring), whether they are the ideal slab (bulk
+        positions: only then the first scf of the relax is the unrelaxed slab,
+        Point.relaxation), and the vacuum (c - its thickness).
+        base: a relaxed slab to start from (the vacuum descent); otherwise the last
+        relaxed one with the same layers (last_relaxed), else the ideal slab. The
+        supercells: reconstruction."""
         if base is None:
             base = self.last_relaxed(layers)
-        surface = self.config.surface
         if base is None:
-            atoms = build_slab(self.oriented, surface.termination, layers,
+            atoms = build_slab(self.oriented, self.config.surface.termination, layers,
                                height - self.ideal_thickness(layers))
         else:
             atoms = place(base, height)
-        vacuum = height - thickness(atoms)
-        if tuple(supercell) != (1, 1):
-            atoms = rattle(repeat(atoms, supercell), surface.rattle, surface.rattle_layers)
-        return atoms, base is None and tuple(supercell) == (1, 1), vacuum
+        return atoms, base is None, height - thickness(atoms)
 
-    def calc(self, phase, layers, height, supercell=(1, 1), base=None):
-        """The relax of the slab (layers, height of the cell, supercell): the
-        one already asked for by an earlier phase, or a new one in `phase`."""
-        key = (layers, round(float(height), 4), tuple(supercell))
+    def calc(self, phase, layers, height, base=None):
+        """The relax of the 1x1 slab (layers, height of the cell): the one already
+        asked for by an earlier phase, or a new one in `phase`."""
+        key = (layers, round(float(height), 4))
         if key not in self.calcs:
-            grid = self.grid if tuple(supercell) == (1, 1) else self.grid_super
-            name = calculation_name(self.config, "relax", grid, layers, height, supercell)
-            atoms, ideal, vacuum = self.start(layers, height, supercell, base)
-            self.calcs[key] = Calc(phase, name, "relax", atoms, grid, layers, float(vacuum),
-                                   tuple(supercell), ideal=ideal, height=float(height))
+            name = calculation_name(self.config, "relax", self.grid, layers, height)
+            atoms, ideal, vacuum = self.start(layers, height, base)
+            self.calcs[key] = Calc(phase, name, "relax", atoms, self.grid, layers, float(vacuum),
+                                   ideal=ideal, height=float(height))
         return self.calcs[key]
 
     def points(self, calcs, tolerate=False):
@@ -529,10 +534,6 @@ class Replay:
             if calc.supercell == (1, 1):
                 self.relaxed.setdefault((calc.layers, round(calc.height, 4)), relaxed)
         return out
-
-    def point(self, phase, layers, height, supercell=(1, 1)):
-        """One slab: its Point."""
-        return self.points([self.calc(phase, layers, height, supercell)])[0]
 
     def layer_sweep(self, extra):
         """Layer sweep number extra + 1 (0: the first): N = start + i * step for
@@ -604,6 +605,50 @@ class Replay:
                                                ("σ_fit", slab_fit.sigma))))
         return points, chosen, failed, errors
 
+    def reconstruction(self, final):
+        """Step 3 (user, 2026-12-21): the final slab `final` (N*, V*) repeated
+        surface.supercell and rattled surface.rattles times, seeds
+        slab.RATTLE_SEED, + 1, ..., for each entry of slab.rattle_modes (both faces
+        together, or one at a time with the same seeds), all relaxed in one group.
+        Same layers and cell height as `final`, k-points folded exactly
+        (slab.kpoint_grids): the difference is the reconstruction. A failed rattle is
+        noted; all failed: the run stops.
+        Returns (Rattles, in the order of the seeds; ((number, face, why), ...))."""
+        surface = self.config.surface
+        s1, s2 = supercell = tuple(surface.supercell)
+        start = repeat(place(final.relaxed, final.height), supercell)
+        asked = [(k, face) for face in rattle_modes(start) for k in range(1, surface.rattles + 1)]
+        calcs = []
+        for k, face in asked:
+            atoms = rattle(start, surface.rattle, surface.rattle_layers,
+                           seed=RATTLE_SEED + k - 1, face=face)
+            name = calculation_name(self.config, "relax", self.grid_super, final.layers,
+                                    final.height, supercell, rattled=(k, face))
+            calcs.append(Calc("3_super", name, "relax", atoms, self.grid_super, final.layers,
+                              final.vacuum, supercell, height=final.height))
+        points = self.points(calcs, tolerate=True)
+        errors = tuple((k, face, self.failures[(calc.phase, calc.name)])
+                       for (k, face), calc, p in zip(asked, calcs, points) if p is None)
+        if len(errors) == len(calcs):
+            if self.dry:                       # not certain without the log
+                self.pending = ("3_super", 0, len(calcs))
+                raise Wait
+            raise Failed(f"3_super: every rattle failed; {calcs[0].name}: {errors[0][2]}")
+        done = [(k, face, p) for (k, face), p in zip(asked, points) if p is not None]
+        deltas = [1000 * reconstruction_energy(p.energy, s1 * s2, final.energy, self.area,
+                                               2 if face == "both" else 1) for _, face, p in done]
+        groups = [output.space_group(p.relaxed) for _, _, p in done]
+        minima = group_minima([(face, d, g) for (_, face, _), d, g in zip(done, deltas, groups)])
+        out = []
+        for (k, face, p), delta, group, minimum in zip(done, deltas, groups, minima):
+            other = 0.0
+            if face != "both":                 # did the face left alone move sideways too?
+                moved = relaxation(start, p.relaxed)
+                planes = moved.bottom if face == "top" else moved.planes
+                other = max(plane.lateral for plane in planes[:max(1, len(planes) - 1)])
+            out.append(Rattle(k, face, p, delta, group, minimum, other))
+        return tuple(out), errors
+
     # ------------------------------------------------------------------- the walk
 
     def walk(self):
@@ -626,28 +671,10 @@ class Replay:
         final = vacuum_points[j]
         v_star = final.vacuum
 
-        # 3. the supercell: detection only (user, 2026-12-16; a convergence in the
-        # supercell was removed: each N relaxed into another minimum,
-        # prove_XSurf/Si_001). At the first N >= N* whose faces are images through
-        # an involution (slab.symmetric_layers), so that the rattle studies ONE
-        # face; its 1x1 at (N3, V*) is the reference of the comparison.
-        supercell = tuple(config.surface.supercell)
-        super_final = super_reference = delta = super_n = None
-        reconstruction = False
-        if supercell != (1, 1):
-            super_n = symmetric_layers(self.oriented, config.surface.termination, n_star,
-                                       supercell)
-            if super_n is not None:
-                if super_n == n_star:
-                    super_reference, h3 = final, final.height
-                else:
-                    base = self.last_relaxed(super_n)
-                    h3 = (thickness(base) if base is not None
-                          else self.ideal_thickness(super_n)) + v_star
-                    super_reference = self.point("3_super", super_n, h3)
-                super_final = self.point("3_super", super_n, h3, supercell)
-                delta = (super_final.sigma - super_reference.sigma) * 1000
-                reconstruction = delta < -config.sigma_tol
+        # 3. the supercell: is there a reconstruction?
+        rattles, rattle_errors = (), ()
+        if tuple(config.surface.supercell) != (1, 1):
+            rattles, rattle_errors = self.reconstruction(final)
 
         return Result(
             eps_bulk=self.eps, bulk_pressure=pressure, bulk_grid=self.bulk_grid,
@@ -656,8 +683,7 @@ class Replay:
             sweeps=extra + 1, fit=slab_fit, fit_points=window,
             vacuum_points=tuple(vacuum_points), vacuum_failed=failed, vacuum_errors=errors, layers=n_star,
             vacuum=v_star, layers_max=layer_points[-1].layers, final=final,
-            super_final=super_final, super_reference=super_reference,
-            super_delta=delta, reconstruction=reconstruction, super_layers=super_n,
+            rattles=rattles, rattle_errors=rattle_errors,
             bulk_magnetization=self.bulk_magnetization, bulk_total=self.bulk_total,
             bulk_sites=self.bulk_sites)
 

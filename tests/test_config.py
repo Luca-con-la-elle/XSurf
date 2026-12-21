@@ -47,6 +47,7 @@ def test_base_input_and_defaults(write):
     assert config.surface.miller == (1, 1, 1) and config.surface.termination == 0
     assert config.surface.supercell == (1, 1)
     assert (config.surface.rattle, config.surface.rattle_layers) == (0.05, 2)
+    assert config.surface.rattles == 5
     assert config.layers.values == [3, 4, 5, 6, 7]
     assert (config.starting_vacuum, config.minimum_vacuum, config.vacuum_step) == (12.0, 8.0, 1.0)
     assert (config.sigma_tol, config.max_extra) == (DEFAULT_SIGMA_TOL, 3) == (1.0, 3)

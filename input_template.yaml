@@ -32,8 +32,8 @@
 #   2. vacuum descent  a relax per vacuum, at the chosen number of layers, from its
 #                      vacuum in that cell down to minimum_vacuum, each from the
 #                      relaxed slab of step 1                          2_vacuum/
-#   3. supercell       (only if asked) the converged slab NxM, rattled, relaxed:
-#                      a reconstruction or not (detection only)        3_super/
+#   3. supercell       (only if asked) the converged slab NxM, rattled `rattles` times,
+#                      relaxed: which reconstructions? (detection)     3_super/
 #   A slab (layers, vacuum, supercell) is computed once: a later phase that needs
 #   it uses the one already there.
 #   Output: <run_dir>/<prefix>/<prefix>_results.txt; every event in ~/.xsurf/xsurf.log
@@ -374,24 +374,34 @@ surface:
   # supercell                                                OPTIONAL, default [1, 1]
   # ---------------------------------------------------------------------------
   # Syntax:   supercell: [s1, s2]           s1 along u, s2 along v
-  # [1, 1]: only the primitive 1x1 cell (steps 0-3). [s1, s2], e.g. [2, 2]: at
-  # the end the converged slab (N*, V*) is relaxed again in the s1 x s2 cell,
-  # with its outer layers rattled, to look for reconstructions (step 4,
-  # DETECTION only). If the two faces of the N* slab are not images of each
-  # other through an involution (e.g. hcp(10-10) with N* odd), the first N > N*
-  # whose faces are is used: the rattle must study ONE face, not the average of
-  # two. Its sigma against the 1x1 one at the same layers:
-  #   lower by more than sigma_meV_A2   a RECONSTRUCTION, reported; its own
-  #                                     convergence in layers and vacuum is NOT
-  #                                     checked (a separate study);
-  #   within the tolerance              no reconstruction (the same k-points:
-  #                                     the same system);
-  #   higher                            a WARNING in the results (it should not
-  #                                     happen: the relax starts from the 1x1).
-  # Only displacive reconstructions commensurate with the cell can appear: those
-  # that add or remove atoms (Au(110) missing row, Au(111) herringbone) cannot.
-  # Cost: s1 x s2 times the atoms (pw.x time ~ atoms^2-3).
+  # [1, 1]: nothing more. Otherwise, at the end (step 3), is there a
+  # RECONSTRUCTION? The converged slab (N*, V*) is repeated s1 x s2, the atoms of its
+  # outer layers are displaced at random ("rattled") and it is relaxed; this
+  # `rattles` times with different seeds, in one job array.
+  # Which faces move (slab.rattle_modes; XSurf show --layers N tells):
+  #   the two faces equivalent   both, as images of each other: the same reconstruction on
+  #                              both; Dsigma = [E - n E(1x1)] / (2 n A), n = s1 s2;
+  #   the two faces different    one at a time, with the same seeds (2 x rattles relaxes):
+  #   (Si(111), N odd)           Dsigma = [E - n E(1x1)] / (n A), of that face alone.
+  # The results: Dsigma of every rattle; equal minima counted once; every distinct
+  # minimum lower than the 1x1 by more than sigma_meV_A2 is a RECONSTRUCTION, with its
+  # structure; none: only the lowest supercell. Same k-points as the 1x1
+  # (its grid is rounded to a multiple of s1, s2), so most errors cancel.
+  # NOT checked: the convergence of the supercell in layers and vacuum.
+  # Only displacive reconstructions commensurate with the cell, without a barrier, can
+  # appear: not those that add or remove atoms (Au(110) missing row, Au(111)
+  # herringbone, Si(111) 7x7).
+  # Cost: s1 x s2 times the atoms (pw.x time ~ atoms^2-3), times the rattles.
   supercell: [1, 1]
+
+  # ---------------------------------------------------------------------------
+  # rattles                                                  OPTIONAL, default 5
+  # ---------------------------------------------------------------------------
+  # Syntax:   rattles: <integer >= 1>       supercell only
+  # How many random starts, each with its own fixed seed (slab.RATTLE_SEED, + 1, ...:
+  # the daemon replays the run and must write the same inputs). More rattles, more
+  # chances to find the lowest minimum; no number proves it.
+  rattles: 5
 
   # ---------------------------------------------------------------------------
   # rattle                                                   OPTIONAL, default 0.05
@@ -399,9 +409,7 @@ surface:
   # Syntax:   rattle: <Angstrom>            supercell only
   # The largest random displacement of an atom of the outer layers (uniform in a
   # sphere of this radius). Why: a relax keeps the symmetry of its start, so an
-  # unperturbed NxM copy of the 1x1 slab could never reconstruct. Fixed seed
-  # (slab.RATTLE_SEED): the same displacements every time (the daemon replays
-  # the run from the files and must write the same input). Large enough to
+  # unperturbed NxM copy of the 1x1 slab could never reconstruct. Large enough to
   # leave the 1x1 symmetry, small enough not to break bonds: 0.05-0.1.
   rattle: 0.05
 
@@ -409,13 +417,8 @@ surface:
   # rattle_layers                                            OPTIONAL, default 2
   # ---------------------------------------------------------------------------
   # Syntax:   rattle_layers: <integer >= 1>    supercell only
-  # The outer layers of EACH face that are rattled (at most half of the layers,
-  # at least 1). The two faces get the same displacements, mapped through an
-  # INVOLUTION that exchanges them (S^2 = 1: inversion, mirror, 2-fold axis in
-  # the plane; slab.face_involution), so they stay images of each other during
-  # the relax, nothing else is imposed on a face, and sigma is the sigma of ONE
-  # face. The inner layers keep the bulk
-  # positions of the 1x1 relax.
+  # The outer layers of a face that are rattled (at most half of the layers, at least
+  # 1). The inner ones start from the positions of the relaxed 1x1 slab.
   rattle_layers: 2
 
   # ---------------------------------------------------------------------------

@@ -96,7 +96,12 @@ its modules copied and adapted (do not import from XBulk, do not change XBulk fr
   (`slab.miller_reference`), `output.lost_order`. Without tags the inputs are the same as before
   (checked byte by byte). Moments per atom from pw.x (`parser._site_moments`): the order of every
   calculation against the start (`output.changed_order`), a table for the final slab
-  (`output.site_lines`). Awaiting the user's commit. Next: the reconstruction, to design.
+  (`output.site_lines`). Committed.
+- 2026-12-21 (user): RECONSTRUCTION step: the final slab (N*, V*) NxM, `surface.rattles` (5) seeds in one
+  array (`Replay.reconstruction`), `slab.rattle_modes`: both faces as images / one at a time when they
+  differ; `surface.reconstruction_energy`, `group_minima`; `output.supercell_lines`: every rattle in
+  a table, every distinct minimum below −tol with its structure; `symmetric_layers` removed. No
+  convergence in the supercell (user). Awaiting the user's commit.
 - Jobs: 1 GPU, 8 CPUs, `pw.x -nk 1`, 2 hours (the user's practice): restarts do the rest.
 - The global log is ~/.xsurf/xsurf.log ($XSURF_HOME in the tests); job script variable $XSURF_NAME.
 

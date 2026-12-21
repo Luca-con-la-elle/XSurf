@@ -44,7 +44,7 @@ from ase.io import write
 from . import daemon, plots, slurm, workflow
 from .config import ConfigError, load_config
 from .log import NO_POINT, SEPARATOR, Log
-from .slab import build_slab, kpoint_grids, orient_config, oriented_bulk, report
+from .slab import build_slab, kpoint_grids, orient_config, oriented_bulk, rattle_modes, report
 from .structure import build_atoms
 
 
@@ -91,6 +91,13 @@ def cmd_show(args, run=subprocess.run):
           + reference)
     if surface.supercell != (1, 1):
         print(f"supercell {surface.supercell[0]}x{surface.supercell[1]}: {list(big)}")
+        modes = rattle_modes(build_slab(oriented, surface.termination, layers, vacuum,
+                                        surface.supercell))
+        what = {("both",): "the two faces rattled as images of each other",
+                ("top",): "equivalent faces without an involution: only the top one rattled",
+                ("top", "bottom"): "the two faces are different: rattled one at a time"}[modes]
+        print(f"  with {layers} layers: {what}; {surface.rattles * len(modes)} relaxes of "
+              f"{len(slab) * surface.supercell[0] * surface.supercell[1]} atoms in one job array")
     if args.xyz is not None:
         big_slab = build_slab(oriented, surface.termination, layers, vacuum, surface.supercell)
         write(args.xyz, big_slab, format="extxyz")

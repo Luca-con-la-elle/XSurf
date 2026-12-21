@@ -156,3 +156,38 @@ def relaxation(ideal, relaxed):
              if t.spacing is not None and b.spacing is not None]
     asymmetry = float(np.mean([abs(t - b) / t for t, b in pairs]) * 100) if pairs else 0.0
     return Relaxation(top, bottom, asymmetry)
+
+
+# Two relaxed supercells are the same minimum if their energies per area differ by
+# less than this (meV/A^2) and they have the same space group (group_minima; user,
+# 2026-12-21). Of the order of the noise of a relax, ten times below the default
+# tolerance: when in doubt two minima are kept apart, never merged.
+SAME_MINIMUM = 0.1
+
+
+def reconstruction_energy(energy, cells, energy_1x1, area, faces):
+    """Delta sigma of a supercell against the 1x1 slab with the same layers and
+    vacuum, eV/A^2 (docs/slab_generation.md, section 11):
+        [E(NxM) - cells E(1x1)] / (faces cells A)
+    cells = N M; area: of the 1x1 cell; faces: how many faces were rattled, 2 when they
+    are images of each other, 1 otherwise (then the gain belongs to that face). The
+    bulk energy cancels: same atoms. Used by workflow.Replay.reconstruction."""
+    return (energy - cells * energy_1x1) / (faces * cells * area)
+
+
+def group_minima(found, tolerance=SAME_MINIMUM):
+    """Which rattles ended in the same minimum. found: [(face, delta in meV/A^2,
+    space group)]. Returns the number of the minimum of each (1 = the lowest).
+    From the lowest delta up, a rattle joins the first minimum with the same face,
+    the same space group and a delta within `tolerance` of its lowest one;
+    otherwise it opens a new one. Used by workflow.Replay.reconstruction."""
+    minima, number = [], [0] * len(found)
+    for i in sorted(range(len(found)), key=lambda i: found[i][1]):
+        face, delta, group = found[i]
+        same = next((k for k, (f, d, g) in enumerate(minima, start=1)
+                     if (f, g) == (face, group) and abs(delta - d) < tolerance), None)
+        if same is None:
+            minima.append((face, delta, group))
+            same = len(minima)
+        number[i] = same
+    return number

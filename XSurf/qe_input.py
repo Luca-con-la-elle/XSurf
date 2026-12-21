@@ -70,13 +70,16 @@ def miller_text(hkl):
     return "".join(str(i) if i >= 0 else f"m{-i}" for i in hkl)
 
 
-def calculation_name(config, calculation, kpoints, layers=None, height=None, supercell=(1, 1)):
+def calculation_name(config, calculation, kpoints, layers=None, height=None, supercell=(1, 1),
+                     rattled=None):
     """Name of one calculation: pw.x prefix, folder and file names
     (workflow.Replay.calc, workflow.Replay.bulk). It contains what changes from one calculation to the next
     in a run:
       slab:  <prefix>_<hkl>_t<termination>_N_<layers>_c_<height>_<s1>x<s2>_k_<grid>_relax
       bulk:  <prefix>_<hkl>_bulk_k_<grid>             (surface.bulk_reference oriented)
              <prefix>_<hkl>_bulk_primitive_k_<grid>   (surface.bulk_reference primitive)
+      supercell: ..._<s1>x<s2>_r<k>_k_<grid>_relax   (rattle k; ..._r<k>_top / _bottom when one
+                 face is rattled: rattled = (k, face), slab.rattle_modes)
     e.g. "Au_111_t0_N_7_c_31.7840_1x1_k_16_16_1_relax". A slab is named by the
     HEIGHT of its cell (Angstrom, 4 decimals), not by its vacuum (user's design of
     2026-12-18): every slab of a layer sweep is in the same cell, so the vacuum of
@@ -93,7 +96,11 @@ def calculation_name(config, calculation, kpoints, layers=None, height=None, sup
         kind = "_primitive" if surface.bulk_reference == "primitive" else ""
         return f"{start}_bulk{kind}_k_{grid}"
     s1, s2 = supercell
-    return (f"{start}_t{surface.termination}_N_{layers}_c_{height:.4f}_{s1}x{s2}_k_{grid}"
+    which = ""
+    if rattled is not None:
+        number, face = rattled
+        which = f"_r{number}" + ("" if face == "both" else f"_{face}")
+    return (f"{start}_t{surface.termination}_N_{layers}_c_{height:.4f}_{s1}x{s2}{which}_k_{grid}"
             f"_{calculation}")
 
 

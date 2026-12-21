@@ -9,10 +9,10 @@ Details: [docs/slab_generation.md](docs/slab_generation.md) (the slab from the M
 
 Status (2026-12-21): the range of the vacuum descent (`minimum_vacuum`), its single job array and
 its failures, σ default 1 meV/Å² (user; section 2), committed; species tags for magnetic order
-(section 4 and docs/slab_generation.md, section 12), awaiting the user's commit. Before: the
+(section 4 and docs/slab_generation.md, section 12), committed; the search for reconstructions with
+several rattles (section 2, step 3), awaiting the user's commit. Before: the
 sweep design of 2026-12-18 (layer sweep in ONE cell, extra sweeps in taller cells, vacuum descent at
-N*, no recheck) and everything before. Next: the
-reconstruction; on the cluster `prove_XSurf/Au_111_us_v3` (does the one cell reduce the oscillation of
+N*, no recheck) and everything before. On the cluster `prove_XSurf/Au_111_us_v3` (does the one cell reduce the oscillation of
 σ(N)?).
 
 ---
@@ -53,9 +53,8 @@ reconstruction; on the cluster `prove_XSurf/Au_111_us_v3` (does the one cell red
   (docs/slab_generation.md, sections 5-8).
 - **The 1x1 cell is primitive** (fcc(111): one atom per plane); a supercell only when asked for.
 - **Symmetric slab, every atom free** in the relaxes.
-- **Supercell (e.g. 2x2) to look for reconstructions**: a final relax of the converged slab with the
-  atoms rattled; the convergence in layers and vacuum must hold in the supercell too, guaranteed or
-  done again there (section 2).
+- **Supercell (e.g. 2x2) to look for reconstructions**: several rattled relaxes of the converged slab
+  (user, 2026-12-21; section 2, step 3). Detection only: no convergence in the supercell.
 - The relaxes of the vacuum descent start from the relaxed slab N* of the layer sweep.
 - **Convergence**: on σ only (the work function maybe later), with XBulk's rule (3 later points).
   Tolerance on σ itself, `sigma_meV_A2` in meV/Å² (user, 2026-12-15, replacing the per-atom one of
@@ -82,7 +81,7 @@ reconstruction; on the cluster `prove_XSurf/Au_111_us_v3` (does the one cell red
 | 0 | `0_bulk` | scf of the bulk reference: ε_bulk per atom, pressure; `surface.bulk_reference` oriented (default: the oriented cell (u, v, w), k errors cancel) or primitive (the primitive cell with the user's grid, cheap, σ drifts by N_at Δε/2A, measured in the results; user 2026-12-16) |
 | 1 | `1_layers_p<k>` | layer sweep k in ONE cell (user, 2026-12-18): c = thickness(N_max) + `starting_vacuum`, every N from `start` to N_max relaxed in it; σ_fit through the thickest `convergence.fit_window(n)` = max(ceil(2n/3), 4) slabs; N* = first N with ≥ 3 thicker slabs, every slab from N on within tol of σ(N_max) and σ_fit. No N*: sweep k+1 up to N_max + 3 steps (`workflow.EXTRA_STEPS`), new cell, every slab again (each relax from the relaxed slab with the same N of the previous sweep), at most `max_extra` extra sweeps |
 | 2 | `2_vacuum` | vacuum descent at N*: V0 = the vacuum of N* in the sweep's cell (that slab reused), then V0 − k·`vacuum_step` ≥ `minimum_vacuum`, ALL in one job array (user, 2026-12-21); each from the relaxed (N*, V0); a vacuum passes if within tol of σ(N*, V0) and of σ_fit; V* = the last before the first that does not (all pass: the smallest computed, a NOTE). Skipped (V* = V0, a NOTE) only if V0 − `vacuum_step` < `minimum_vacuum` |
-| 3 | `3_super` | only with a supercell, DETECTION only (user, 2026-12-16): N3 = the first N ≥ N* whose faces are images through an involution (`slab.symmetric_layers`); NxM from the relaxed 1x1 (N3, V*), the 2 outer layers of each face rattled as images of each other (`slab.rattle`, `slab.face_involution`), relax; σ against the 1x1 at (N3, V*) |
+| 3 | `3_super` | only with a supercell, DETECTION (user, 2026-12-21; `workflow.Replay.reconstruction`): the final slab (N*, V*), never another N, repeated NxM; `surface.rattles` (5) rattles with different seeds in one job array (`slab.rattle`); which faces: `slab.rattle_modes`; Δσ against the 1x1 (`surface.reconstruction_energy`), equal minima grouped (`surface.group_minima`), RECONSTRUCTION for each one below −tol |
 
 - **Why one cell for the layer sweep** (user, 2026-12-18): with c = thickness + vacuum, every N
   had its own FFT grid along z, and the error of that discretization entered the differences of
@@ -116,15 +115,22 @@ reconstruction; on the cluster `prove_XSurf/Au_111_us_v3` (does the one cell red
 - **Why the supercell needs no new sweep without a reconstruction**: the in-plane k-grid of the 1x1
   is rounded up to a multiple of (s1, s2), so the NxM samples exactly the same k-points folded back
   (docs/slab_generation.md, section 11). An unreconstructed surface is then the same system in the
-  two cells: same σ, same convergence. A lower σ means the surface reconstructed: reported, its
-  convergence NOT checked. The old step 5 (layers and vacuum swept again in the NxM) was removed
-  (user, 2026-12-16): on Si_001 every N relaxed into another minimum (buckled, flat or no dimers,
-  by N mod 4) because the rattle was symmetrized with a face exchange S with S² ≠ 1 (a 90°
-  rotoinversion for N odd), which also imposed a symmetry inside each face; with an involution
-  (S² = 1) only the faces are tied, and the N even slabs (one minimum) gave σ within 0.2 meV/Å²
-  from N = 8 to 18. The convergence of a reconstruction is a separate study, later (per
-  termination, several seeds, layers from the bulk positions + the same rattle, vacuum from the
-  relaxed reconstructed slab). σ(NxM) > σ(1x1) + tol should not happen, so it is a warning.
+  two cells: same σ, same convergence. On Si(001), N = 9, a 2x2 that did not reconstruct gave the 1x1
+  energy within 0.003 meV/Å², although the in-plane FFT grids are not exact multiples (27, 60).
+- **The rattles** (user, 2026-12-21; docs/slab_generation.md, section 11). Faces images through an
+  involution: both move as images, Δσ per 2 faces. Different faces: one at a time with the same
+  seeds, Δσ per 1 face; both at once would give the average and halve the gain of a face that
+  reconstructs alone. Equivalent without an involution: the top one only. Until 2026-12-21 the step
+  moved to the first N ≥ N* with an involution, or gave up. The symmetry is looked for on the
+  RELAXED slab, with growing tolerances (`slab.SYMMETRY_TOLS`): an antiferromagnet with nspin = 2 is not
+  symmetrized by pw.x. The face left alone may reconstruct too: NOTE if it moves sideways by more
+  than `output.OTHER_FACE` = 0.1 Å.
+- **Same tolerance** as σ (user), but the table shows Δσ of every rattle, also below it. Equal minima:
+  same face, same space group, Δσ within `surface.SAME_MINIMUM` = 0.1 meV/Å². A failed rattle is
+  reported; all failed stop the run.
+- **No convergence in the supercell** (user, 2026-12-16 and 2026-12-21). The old step 5 swept N in the
+  NxM: on Si_001 every N relaxed into another minimum because the rattle was symmetrized with an S
+  with S² ≠ 1, which also imposed a symmetry inside each face.
 - **K-points**: Δk = min_i |b_i|/N_i of the bulk grid (the user's, on the primitive cell);
   slab N_1,2 = ceil(|b_1,2^slab|/Δk), rounded up to multiples of (s1, s2), N_3 = 1; oriented bulk with
   the same N_1,2 and N_3 = ceil(|b_3|/Δk). Symmetry checked by `kpoints.check_grid` (from XBulk);
@@ -163,9 +169,10 @@ kpoints: [16, 16, 16]          # the bulk grid, on the primitive cell of `struct
 surface:
   miller: [1, 1, 1]            # on the CONVENTIONAL cell; hex also [h, k, i, l]
   termination: 0               # plane index (XSurf show lists them)
-  supercell: [1, 1]            # e.g. [2, 2]: final rattled relax (step 3, detection only)
-  rattle: 0.05                 # Angstrom, supercell only, fixed seed
-  rattle_layers: 2             # outer layers per face (at most N // 2), faces images through an involution
+  supercell: [1, 1]            # e.g. [2, 2]: rattled relaxes of the final slab (step 3, detection only)
+  rattles: 5                   # how many rattles, different fixed seeds (per face if the faces differ)
+  rattle: 0.05                 # Angstrom, supercell only
+  rattle_layers: 2             # outer layers per face (at most N // 2)
   # miller_cell: 3 vectors     # the cell of the indices, for magnetic cells (NiO)
   bulk_reference: oriented     # | primitive: the cell of eps_bulk (docs/surface_energy.md, section 2)
 convergence:

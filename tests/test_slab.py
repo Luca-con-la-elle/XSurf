@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 
 from XSurf.config import ConfigError, Structure
-from XSurf.slab import (face_involution, symmetric_layers,
+from XSurf.slab import (RATTLE_SEED, face_involution, rattle_modes,
                         build_slab, canonical_basis, check_slab, face_exchange, find_stacking,
                         gauss_reduce, kpoint_grids, lattice_basis, layer_planes, orient,
                         oriented_bulk, primitive_miller, rattle, report, terminations)
@@ -255,14 +255,56 @@ def test_rattle_of_si001_studies_one_face(layers):
     assert np.allclose(np.sort(d[top], axis=0), np.sort(first_d[first.get_tags() == 8], axis=0))
 
 
-def test_no_involution_no_rattle():
-    """hcp(10-10) with an odd number of layers: the two faces are different
-    surfaces; symmetric_layers moves to the next even N."""
-    oriented = orient(RU, (1, 0, 0))
-    odd = build_slab(oriented, 0, 5, 10.0, (2, 2))
-    assert face_exchange(odd) is None and face_involution(odd) is None
-    with pytest.raises(ValueError, match="involution"):
-        rattle(odd, 0.05, 2)
-    assert symmetric_layers(oriented, 0, 5, (2, 2)) == 6
-    assert symmetric_layers(orient(AU, (1, 1, 1)), 0, 5, (2, 2)) == 5
-    assert symmetric_layers(orient(NACL, (1, 1, 1)), 0, 3, (2, 2)) is None
+GAAS = make("fcc", {"a": 5.65}, ("Ga", 0, 0, 0), ("As", .25, .25, .25))
+
+
+@pytest.mark.parametrize("structure, hkl, layers, modes", [
+    (AU, (1, 1, 1), 5, ("both",)), (SI, (0, 0, 1), 7, ("both",)), (SI, (0, 0, 1), 8, ("both",)),
+    (SI, (1, 1, 1), 4, ("both",)), (SI, (1, 1, 1), 3, ("top", "bottom")),
+    (RU, (1, 0, 0), 4, ("both",)), (RU, (1, 0, 0), 5, ("top", "bottom")),
+    (GAAS, (0, 0, 1), 4, ("top", "bottom")), (NACL, (1, 1, 1), 3, ("top", "bottom")),
+    (GAAS, (1, 1, 0), 5, ("both",)), (GAAS, (1, 1, 0), 4, ("top",)),
+])
+def test_rattle_modes(structure, hkl, layers, modes):
+    """Equivalent faces: both, as images; different faces: one at a time; equivalent
+    without an involution (GaAs(110), N even): only one (user, 2026-12-21)."""
+    slab = build_slab(orient(structure, hkl), 0, layers, 10.0, (2, 2))
+    assert rattle_modes(slab) == modes
+    if "both" not in modes:
+        with pytest.raises(ValueError, match="involution"):
+            rattle(slab, 0.05, 2)
+
+
+def test_one_face_at_a_time():
+    """top / bottom move only that face, by the same vectors from the outermost plane in,
+    z pointing out of the slab; another seed, other vectors."""
+    slab = build_slab(orient(SI, (1, 1, 1)), 0, 5, 10.0, (2, 2))
+    tags = slab.get_tags()
+    top = rattle(slab, 0.05, 2, face="top").positions - slab.positions
+    bottom = rattle(slab, 0.05, 2, face="bottom").positions - slab.positions
+    assert {int(t) for t in tags[np.linalg.norm(top, axis=1) > 0]} == {4, 5}
+    assert {int(t) for t in tags[np.linalg.norm(bottom, axis=1) > 0]} == {1, 2}
+    assert np.linalg.norm(top, axis=1).max() <= 0.05 + 1e-12
+    for outer, inner in ((5, 1), (4, 2)):
+        assert np.allclose(top[tags == outer], bottom[tags == inner] * (1, 1, -1))
+    other = rattle(slab, 0.05, 2, seed=RATTLE_SEED + 1, face="top").positions - slab.positions
+    assert not np.allclose(other, top)
+    with pytest.raises(ValueError, match="face"):
+        rattle(slab, 0.05, 2, face="left")
+
+
+@pytest.mark.parametrize("noise", [1e-4, 3e-3, 0.015])
+def test_faces_of_a_noisy_relaxed_slab(noise):
+    """A relaxed slab is symmetric only within the noise of its relax (more when pw.x
+    does not impose the operation: antiferromagnets): still equivalent faces, and
+    every atom still finds its image; different faces stay different."""
+    rng = np.random.default_rng(1)
+    slab = build_slab(orient(SI, (0, 0, 1)), 0, 8, 10.0, (2, 2))
+    slab.positions += rng.uniform(-noise, noise, slab.positions.shape)
+    assert rattle_modes(slab) == ("both",)
+    d = np.linalg.norm(rattle(slab, 0.05, 2).positions - slab.positions, axis=1)
+    tags = slab.get_tags()
+    assert np.allclose(np.sort(d[tags >= 7]), np.sort(d[tags <= 2])) and d[tags >= 7].min() > 0
+    odd = build_slab(orient(SI, (1, 1, 1)), 0, 5, 10.0, (2, 2))
+    odd.positions += rng.uniform(-noise, noise, odd.positions.shape)
+    assert rattle_modes(odd) == ("top", "bottom")

@@ -173,7 +173,7 @@ def test_antiferromagnetic_run(cr_config, cluster):
     assert "species (tags): Cr1 (Cr, start 0.5), Cr2 (Cr, start -0.5)" in text
     assert "was LOST in" not in text and "inequivalent terminations" not in text
     assert "\n  Cr1 " in text.split("ATOMIC_POSITIONS")[1]
-    assert result.super_final is not None and "NOT equivalent" not in text
+    assert [r.face for r in result.rattles] == ["both"] * 5 and "NOT equivalent" not in text
 
 
 def test_lost_order(cr_config, cluster):

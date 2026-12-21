@@ -44,7 +44,7 @@ MODULES = sorted(p.stem for p in PACKAGE.glob("*.py") if not p.stem.startswith("
 OBJECTS = {"config": ("Config",)}
 
 # "<module>.<key>" that is a place in the YAML, not a name of the module
-YAML_KEYS = {"surface": ("miller", "termination", "supercell", "rattle", "rattle_layers",
+YAML_KEYS = {"surface": ("miller", "termination", "supercell", "rattle", "rattle_layers", "rattles",
                          "bulk_reference", "miller_cell")}
 
 # words after a "." that make a file name, not a reference
