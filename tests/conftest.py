@@ -86,7 +86,12 @@ class Model:
     (supercell: s1 * s2, 1 for the 1x1 cell)."""
 
     def __init__(self, eps=-3.2, e_surface=0.35, relax_energy=0.02, contraction=0.98,
-                 pressure=0.3, area=AREA_111, offset=None, bulk_moment=0.0, slab_moment=0.0):
+                 pressure=0.3, area=AREA_111, offset=None, bulk_moment=0.0, slab_moment=0.0,
+                 bulk_total=None, slab_total=None, bulk_sites=None, slab_sites=None):
+        # moments per atom: slab_sites(species of the atoms, layers) -> one per atom
+        self.bulk_sites, self.slab_sites = bulk_sites, slab_sites
+        # total magnetizations: printed only if given (slab_total: of the layers)
+        self.bulk_total, self.slab_total = bulk_total, slab_total
         self.eps, self.e_surface, self.relax_energy = eps, e_surface, relax_energy
         self.bulk_moment, self.slab_moment = bulk_moment, slab_moment
         self.contraction, self.pressure, self.area = contraction, pressure, area
@@ -122,6 +127,13 @@ def planes_of(z, tolerance=0.3):
     return planes
 
 
+def site_report(sites):
+    """pw.x's report of the moments per atom with nspin = 2."""
+    return ["     Magnetic moment per site  (integrated on atomic sphere of radius R)",
+            *(f"     atom {i:3d} (R=0.412)  charge=  9.4064  magn= {m:7.4f}"
+              for i, m in enumerate(sites, start=1))]
+
+
 def fake_output(model, inp, kind="ok"):
     """Text of a pw.x output for the input inp, following model.
     kind: "ok", "error" (a pw.x error, tests/data/input_error.pwo) or
@@ -141,6 +153,10 @@ def fake_output(model, inp, kind="ok"):
     if inp["calculation"] == "scf":
         energy = n * model.eps
         if inp["magnetic"]:
+            if model.bulk_sites is not None:
+                lines += site_report(model.bulk_sites)
+            if model.bulk_total is not None:
+                lines.append(f"     total magnetization       =     {model.bulk_total:.2f} Bohr mag/cell")
             lines.append(f"     absolute magnetization    =     {model.bulk_moment:.2f} Bohr mag/cell")
         lines += [f"!    total energy              = {energy / Ry:20.10f} Ry",
                   f"          total   stress  (Ry/bohr**3)    (kbar)     P= {model.pressure:12.4f}"]
@@ -168,6 +184,11 @@ def fake_output(model, inp, kind="ok"):
                 new[outer] += target - z[outer].mean()
         frac[:, 2] = new / cell[2, 2]
         if inp["magnetic"]:
+            if model.slab_sites is not None:
+                lines += site_report(model.slab_sites([a for a, _ in inp["atoms"]], layers))
+            if model.slab_total is not None:
+                lines.append("     total magnetization       =     "
+                             f"{model.slab_total(layers):.2f} Bohr mag/cell")
             lines.append(f"     absolute magnetization    =     {model.slab_moment:.2f} Bohr mag/cell")
         lines += [f"!    total energy              = {first / Ry:20.10f} Ry",
                   f"!    total energy              = {energy / Ry:20.10f} Ry",

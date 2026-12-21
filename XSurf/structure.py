@@ -10,8 +10,28 @@ slab.conventional_cell call build_atoms.
 import numpy as np
 from ase import Atoms
 
-from .config import ConfigError
+from .config import ConfigError, element_of
 from .lattice import primitive_vectors, volume
+
+
+def labels(atoms):
+    """The species of each atom as written in the input: its tag (Cr1) or its
+    element. ASE knows only elements, so the tags travel in an array of the
+    Atoms, "label", that copy() and repeat() carry along (build_atoms,
+    slab.build_slab). Not atoms.get_tags(): in XSurf that is the plane number.
+    Used by slab.py, qe_input._set_species, workflow.Replay.points, output.py,
+    surface.py."""
+    if atoms.has("label"):
+        return [str(x) for x in atoms.get_array("label")]
+    return atoms.get_chemical_symbols()
+
+
+def make_atoms(species, **kwargs):
+    """ASE Atoms from a list of tags or elements (labels gives them back).
+    kwargs: as ase.Atoms. Used by build_atoms, slab.build_slab, slab.oriented_bulk."""
+    atoms = Atoms([element_of(s) for s in species], **kwargs)
+    atoms.set_array("label", np.array([str(s) for s in species]))
+    return atoms
 
 
 def build_atoms(structure):
@@ -41,4 +61,4 @@ def build_atoms(structure):
 
     # 4. scaled_positions is ASE's name for crystal coordinates, and pbc=True
     #    repeats the cell in all directions
-    return Atoms(symbols, scaled_positions=xyz, cell=cell, pbc=True)
+    return make_atoms(symbols, scaled_positions=xyz, cell=cell, pbc=True)

@@ -14,6 +14,8 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from .structure import labels
+
 # 1 eV/A^2 = 1.602176634e-19 J / 1e-20 m^2 = 16.02176634 J/m^2 (section 7)
 EV_PER_A2_IN_J_PER_M2 = 16.02176634
 
@@ -111,12 +113,13 @@ def _side(ideal, relaxed, planes, order, centre_ideal, centre_relaxed, sign):
     sign = +1 for the top face (outward = +z), -1 for the bottom one."""
     out = []
     cell = relaxed.cell.array[:2, :2]
+    names = labels(relaxed)              # tags are species: the two spins of a plane may split
     for number, tag in enumerate(order, start=1):
         index = planes[tag]
         z0 = float(ideal.positions[index, 2].mean() - centre_ideal)
         z1 = float(relaxed.positions[index, 2].mean() - centre_relaxed)
-        species = {s: relaxed.positions[[i for i in index if relaxed[i].symbol == s], 2].mean()
-                   for s in set(relaxed.symbols[index])}
+        species = {s: relaxed.positions[[i for i in index if names[i] == s], 2].mean()
+                   for s in {names[i] for i in index}}
         rumpling = float(max(species.values()) - min(species.values()))
         # lateral displacement: minimum image in the plane, a rigid shift of the slab removed
         moved = relaxed.positions[:, :2] - ideal.positions[:, :2]

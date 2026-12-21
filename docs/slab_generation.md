@@ -299,7 +299,35 @@ All checked by tests/test_slab.py (lengths, angles, spacings, letters, kinds).
   herringbone (22x√3, 23 atoms on 22 sites). So is any reconstruction behind an energy barrier
   that BFGS does not cross.
 
-## 12. References
+## 12. Magnetic species: tags (user, 2026-12-21)
+
+As in XBulk, an atom may be written with a tag (`Cr1`, `Cr2`): one pw.x species each, the two
+sublattices of an antiferromagnet. `structure` is then the MAGNETIC cell.
+
+- **The magnetic lattice** has the translations that bring every spin onto an equal spin: the same as
+  those of the "up" sublattice alone; its cell contains both orientations. bcc Cr: the cube with 2
+  atoms (the crystal has 1 per primitive cell). NiO, order along [111]: vectors a(1, ½, ½), a(½, 1, ½),
+  a(½, ½, 1), twice the atoms, other axes.
+- **Miller indices** on other axes: `surface.miller_cell` (`slab.miller_reference`). With T the
+  primitive vectors written on the crystallographic cell, p ∝ T·(h, k, l) (section 5): cubic (001)
+  of NiO → (½, ½, 1) → (1, 1, 2); (111) → (2, 2, 2) → (1, 1, 1).
+- **Planes, 1x1 cell, stacking, terminations** treat the tags as different species: the magnetic
+  crystal. Cr(001): planes Cr1, Cr2 in turn (each uncompensated); Cr(110): both spins in each plane
+  (compensated). The 1x1 cell is the primitive one of the magnetic surface.
+- **Terminations joined by spin reversal** (`slab.surface_groups`): reversing EVERY spin leaves the
+  energy as it is, so ends on Cr1 and on Cr2 are the same surface. Not for a ferrimagnet.
+- **A layer is chemical** (user's choice): the tags count as their element (`slab.layer_planes`). One
+  plane of Cr(001) is a layer: N odd has the same spin on both faces (a net moment, 1/N of the
+  absolute one), N even opposite ones. σ = (E − N ε)/(2A) needs only the chemical composition: Cr1
+  and Cr2 have the same energy in the bulk.
+- **Equivalent faces** (`slab.magnetic_operations`): the magnetic space group (spglib), operations
+  with time reversal included. Collinear: the moments are numbers that rotations leave alone (no
+  spin-orbit); noncollinear: axial vectors. For N even S must turn the spins too: S² = 1 still holds, and
+  the rattle of section 11 uses its space part. In collinear pw.x knows only operations that
+  keep each species, so it does not impose this S: the relax starts symmetric and the forces are.
+- **Directions** (noncollinear): `magnetization_angles` are in the frame of the slab, z = normal, x = u.
+
+## 13. References
 
 - W. Sun, G. Ceder, *Efficient creation and convergence of surface slabs*, Surf. Sci. 617, 53 (2013)
   (the algorithm of pymatgen's SlabGenerator, section 4).

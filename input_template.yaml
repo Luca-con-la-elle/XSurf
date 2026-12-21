@@ -141,8 +141,38 @@ structure:
   # ---------------------------------------------------------------------------
   # The atoms: EITHER positions_crystal OR positions_angstrom.
   # ---------------------------------------------------------------------------
-  # Syntax: one row per atom,  - [Element, x, y, z]
+  # Syntax: one row per atom,  - [Element or tag, x, y, z]
   #   Element: chemical symbol (Au, not AU); each element needs a pseudopotential.
+  #   Tag (user, 2026-12-18): the element followed by a suffix, written exactly as
+  #   pw.x wants a species label: Fe1, Fe2, Ni_, O3, ... AT MOST 3 CHARACTERS
+  #   in all (pw.x's limit). The suffix must start with a digit, "_" or "-":
+  #   XSurf reads the element as the symbol before it (config.element_of), so
+  #       Fe1, Fe2, Fe_, Cr- -> Fe, Fe, Fe, Cr        Co -> cobalt, never C + "o"
+  #       Fea (a letter after the symbol), Fe12 (4 characters), fe1 -> refused.
+  #   What a tag is for: every tag is ONE pw.x species (a row of ATOMIC_SPECIES)
+  #   with its own starting magnetization (and angles, see below). Atoms of one
+  #   element written with two tags are two species: the two sublattices of an
+  #   antiferromagnet (Fe1 up, Fe2 down), or of a ferrimagnet (different
+  #   moments). Without tags (only elements) nothing changes: one species per
+  #   element, as always.
+  #   Pseudopotentials stay per ELEMENT: Fe1 and Fe2 use the one of Fe.
+  #   The order of the species is the order in which each tag first appears in
+  #   these rows: species i of pw.x (starting_magnetization(i), angle1(i), ...).
+  #   The magnetic cell is YOURS to build: an antiferromagnet needs a cell that
+  #   contains both sublattices, e.g. bcc Cr (one atom in the bcc primitive
+  #   cell) antiferromagnetic = simple cubic with two atoms:
+  #     bravais: sc
+  #     a: 2.88
+  #     positions_crystal:
+  #       - [Cr1, 0.0, 0.0, 0.0]
+  #       - [Cr2, 0.5, 0.5, 0.5]
+  #   with starting_magnetization: {Cr1: 0.5, Cr2: -0.5} (below).
+  #   In a slab (docs/slab_generation.md, section 12): the planes, the surface cell
+  #   and the terminations are those of the MAGNETIC crystal (Cr(001): planes Cr1
+  #   and Cr2 in turn), while a layer is counted by ELEMENT (one Cr plane): with N
+  #   odd the two faces have the same spin, with N even opposite spins, the
+  #   same energy. If the magnetic cell has other axes than the crystal
+  #   (NiO), give also surface.miller_cell.
   # positions_crystal:  fractions of the three PRIMITIVE vectors (x a1 + y a2 + z a3)
   # positions_angstrom: Cartesian coordinates in Angstrom, same axes as the cell
   # The atoms of the primitive cell are the basis of every slab: XSurf finds
@@ -162,7 +192,7 @@ structure:
 # pseudo_dir, pseudos                                        REQUIRED
 # =============================================================================
 # Syntax:   pseudo_dir: <folder>
-#           pseudos: {Element: file name, ...}      one entry per element
+#           pseudos: {Element: file name, ...}      one entry per ELEMENT (also with tags)
 # A relative folder starts from the folder of THIS file; "~" and $VARIABLES work.
 # What XSurf does: checks that each file exists, and writes the folder in the
 # pw.x inputs. The files are read only for the note on dual in the results file
@@ -202,9 +232,11 @@ spin:
 # =============================================================================
 # starting_magnetization                                     OPTIONAL
 # =============================================================================
-# Syntax:   starting_magnetization: {Element: value, ...}
-# Values from -1 (all spins down) to 1 (all up); elements left out start at 0.
-# Written as starting_magnetization(i), i = position of the element in
+# Syntax:   starting_magnetization: {Element or tag: value, ...}
+# Values from -1 (all spins down) to 1 (all up); species left out start at 0.
+# An element gives its value to all its tags without their own (as XBulk):
+#   {Fe: 0.5}                ferromagnet;  {Fe1: 0.5, Fe2: -0.5}  antiferromagnet
+# Written as starting_magnetization(i), i = position of the species in
 # ATOMIC_SPECIES (qe_input._set_magnetization: ASE would write 0.0).
 # The rule (PLAN.md, section 4, as XBulk, 2026-12-15): IN DOUBT, START MAGNETIC.
 # Every value 0 is not a starting point but a constraint: a magnetic state can
@@ -219,7 +251,25 @@ spin:
 # XSurf never switches it off by itself. Leave it empty (or 0) only for systems
 # known to be non-magnetic, also at their surface; magnetic where bonds may break
 # or radicals form (interfaces, dissociations).
-starting_magnetization:                  # e.g. {Au: 0.1}
+# With tags: the results file compares the moment of every atom, in the bulk and in
+# every slab, with the order of the start, with a NOTE for each calculation where
+# some atom is turned or has lost its moment (its energy belongs to another state).
+starting_magnetization:                  # e.g. {Au: 0.1}, or {Cr1: 0.5, Cr2: -0.5}
+
+
+# =============================================================================
+# magnetization_angles                                       OPTIONAL
+# =============================================================================
+# Syntax:   magnetization_angles: {Element or tag: [angle1, angle2], ...}
+# Only with spin: noncollinear. The direction of the starting moment, in degrees:
+# angle1 from z, angle2 of the projection in the xy plane from x (as XBulk).
+# CAREFUL: here z is the SURFACE NORMAL and x is the in-plane vector u (XSurf show),
+# not the axes of the bulk in XBulk: [0, 0] is perpendicular to the surface,
+# [90, 0] in the surface along u. With spin-orbit the energy depends on the direction
+# with respect to the crystal (anisotropy): the oriented bulk reference has the
+# same axes as the slab, so it cancels; bulk_reference primitive has the bulk's
+# axes, and it does not.
+magnetization_angles:                    # e.g. {Cr1: [90, 0], Cr2: [90, 180]}
 
 
 # =============================================================================
@@ -289,6 +339,23 @@ surface:
   # The indices are made coprime on the PRIMITIVE cell (slab.primitive_miller):
   # (2, 2, 2) is the same surface as (1, 1, 1).
   miller:
+
+  # ---------------------------------------------------------------------------
+  # miller_cell                                              OPTIONAL
+  # ---------------------------------------------------------------------------
+  # Syntax:   miller_cell: [[x, y, z], [x, y, z], [x, y, z]]     Angstrom
+  # The cell the indices refer to, when it is not the one of "structure". For
+  # magnetic cells: "structure" is then the repeat of the magnetic order, with BOTH
+  # spin directions in it, and its axes may not be the crystallographic ones.
+  #   Cr  bcc antiferromagnetic: the magnetic cell is the same cube: not needed.
+  #   NiO antiferromagnetic along [111], magnetic vectors a(1, 1/2, 1/2),
+  #       a(1/2, 1, 1/2), a(1/2, 1/2, 1): the cubic (001) is (1, 1, 2) on them, and
+  #       miller [0, 0, 1] alone would be another surface. Give the cube:
+  #         miller_cell: [[4.17, 0, 0], [0, 4.17, 0], [0, 0, 4.17]]
+  # In the same Cartesian frame as "structure" (so use cell_vectors there). Rounding
+  # and small distortions are fine: the vectors are replaced by the nearest simple
+  # fractions of the lattice vectors (slab.miller_reference).
+  miller_cell:
 
   # ---------------------------------------------------------------------------
   # termination                                              OPTIONAL, default 0

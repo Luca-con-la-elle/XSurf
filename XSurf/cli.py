@@ -44,7 +44,7 @@ from ase.io import write
 from . import daemon, plots, slurm, workflow
 from .config import ConfigError, load_config
 from .log import NO_POINT, SEPARATOR, Log
-from .slab import build_slab, kpoint_grids, orient, oriented_bulk, report
+from .slab import build_slab, kpoint_grids, orient_config, oriented_bulk, report
 from .structure import build_atoms
 
 
@@ -58,7 +58,7 @@ def cmd_show(args, run=subprocess.run):
     of each possible N* takes (workflow.Replay.vacuum_descent)."""
     config = load_config(args.file)
     surface = config.surface
-    oriented = orient(config.structure, surface.miller)
+    oriented = orient_config(config)
 
     def thickness(n):
         """Thickness of the ideal slab of n layers (as workflow.Replay.ideal_thickness)."""

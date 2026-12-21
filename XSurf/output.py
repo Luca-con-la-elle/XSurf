@@ -43,9 +43,11 @@ import numpy as np
 import spglib
 
 from . import log as run_log
+from .config import by_tag, element_of, start_moments
 from .kpoints import spacings
 from .parser import run_interval
-from .slab import build_slab, face_exchange, orient, repeat, terminations
+from .slab import build_slab, face_exchange, orient_config, repeat, surface_groups
+from .structure import labels
 from .surface import EV_PER_A2_IN_J_PER_M2, boettger, relaxation
 
 # Steps added on top of N_max by an extra layer sweep (workflow.EXTRA_STEPS; not
@@ -129,7 +131,7 @@ def _structure(add, atoms):
     for row in atoms.cell.array:
         add("  " + "  ".join(f"{x:14.8f}" for x in row))
     add("ATOMIC_POSITIONS angstrom")
-    for symbol, r in zip(atoms.get_chemical_symbols(), atoms.positions):
+    for symbol, r in zip(labels(atoms), atoms.positions):
         add(f"  {symbol:3s}" + "".join(f"{x:14.8f}" for x in r))
 
 
@@ -193,6 +195,133 @@ def magnetization_lines(spin, starting_magnetization, moments):
         lines.append("NOTE: the surface is magnetic while the bulk is not: keep the magnetic "
                      "start for this surface.")
     return lines
+
+
+# (Only when the output has no moments per atom.) An antiferromagnet whose total magnetization, as a fraction of the absolute one,
+# ends more than this above the fraction it started with has lost its order
+# (lost_order; as in XBulk, user 2026-12-21).
+LOST_ORDER = 0.5
+
+
+def compensated(config):
+    """True if the bulk starts as an antiferromagnet: some moment, and zero sum
+    over the atoms of EACH element (config.start_moments; per element because
+    starting_magnetization is a fraction of the valence electrons, as in XBulk). Used by lost_order."""
+    moments = start_moments(config)
+    if not moments:
+        return False
+    sums = {}
+    for tag, _ in config.structure.positions:
+        element = element_of(tag)
+        sums[element] = sums.get(element, 0.0) + np.atleast_1d(moments[tag])
+    return all(np.linalg.norm(total) < 1e-6 for total in sums.values())
+
+
+def changed_order(species, sites, moments):
+    """How the moments of the atoms (sites: parser.PwOutput.site_moments) differ from
+    the order of the start (moments: config.start_moments, by tag). Returns
+    (turned, vanished), numbers of atoms from 1, only atoms that started magnetic:
+    - vanished: |m| < VANISHED_MOMENT;
+    - turned: atoms whose moment is parallel to one it should be opposite to, or
+      the contrary. Only RELATIVE orientations count (the sign of m_i . m_j against
+      s_i . s_j): with every spin reversed, or all turned together as spin-orbit can
+      do, the order is the same. Reference: the atom that agrees with most others.
+    Used by lost_order."""
+    start = np.array([np.atleast_1d(moments[s]) for s in species], float)
+    found = np.array([np.atleast_1d(m) for m in sites], float)
+    magnetic = np.linalg.norm(start, axis=1) > 0
+    alive = magnetic & (np.linalg.norm(found, axis=1) >= VANISHED_MOMENT)
+    vanished = [int(i) + 1 for i in np.flatnonzero(magnetic & ~alive)]
+    index = np.flatnonzero(alive)
+    if len(index) < 2:
+        return [], vanished
+    wanted, real = start[index] @ start[index].T, found[index] @ found[index].T
+    agree = wanted * real >= 0                      # perpendicular at the start: anything goes
+    reference = int(np.argmax(agree.sum(axis=1)))
+    return [int(i) + 1 for i, ok in zip(index, agree[reference]) if not ok], vanished
+
+
+def lost_order(config, systems):
+    """The NOTEs on the magnetic order of an input with tags (or of an
+    antiferromagnet), a list of lines, [] if every calculation kept it. systems:
+    [(name, species of its atoms, absolute, total magnetization, moments per
+    atom or None)]. Every slab matters: sigma(N) compares slabs in the same state.
+    - With the moments per atom (always, from a complete pw.x output): changed_order.
+    - Without: the total magnetization of an antiferromagnet. A slab with
+      uncompensated faces keeps a net moment (Cr(001), N = 3: up, down, up: 1/3 of
+      the absolute one), so total / absolute is compared with the same fraction
+      of the starting moments. A small total would not prove the order.
+    Used by text."""
+    moments = start_moments(config)
+    if not moments or not (compensated(config) or config.species != config.elements):
+        return []
+    if not any((absolute or 0.0) >= VANISHED_MOMENT for _, _, absolute, _, _ in systems):
+        return []                                   # vanished everywhere: magnetization_lines
+    lost, dead = [], []
+    for name, species, absolute, total, sites in systems:
+        if absolute is not None and absolute < VANISHED_MOMENT:
+            dead.append(f"{name} (no moment at all)")
+        elif sites is not None:
+            turned, vanished = changed_order(species, sites, moments)
+            if turned:
+                lost.append(f"{name} (atoms {', '.join(map(str, turned))} against the others)")
+            if vanished:
+                dead.append(f"{name} (atoms {', '.join(map(str, vanished))})")
+        elif absolute is not None and total is not None and compensated(config):
+            start = np.array([np.atleast_1d(moments[s]) for s in species])
+            size = np.linalg.norm(start, axis=1).sum()
+            expected = np.linalg.norm(start.sum(axis=0)) / size if size else 0.0
+            if total / absolute - expected > LOST_ORDER:
+                lost.append(f"{name} (total {total:.2f} of {absolute:.2f})")
+    lines = []
+    if lost:
+        lines.append("NOTE: the magnetic order of the start was LOST in: " + "; ".join(lost)
+                     + ". Their energies are those of another magnetic state, and a sigma that "
+                     "mixes the two has no meaning.")
+    if dead:
+        lines.append(f"NOTE: moments vanished (< {VANISHED_MOMENT:g} Bohr mag) in: "
+                     + "; ".join(dead) + ".")
+    return lines
+
+
+def site_lines(config, atoms, sites, bulk_sites):
+    """The table of the moments per atom of the final slab, from the top plane
+    down (tag of the plane, species, moment; x y z and length in noncollinear),
+    with the bulk's for comparison. [] if there is nothing magnetic. Used by text."""
+    def norm(m):
+        return float(np.linalg.norm(np.atleast_1d(m)))
+
+    def show(m):
+        if np.ndim(m) == 0:
+            return f"{m:+9.4f}"
+        return " ".join(f"{x:+9.4f}" for x in m) + f"   |m| {norm(m):.4f}"
+    if sites is None or max(map(norm, sites)) < VANISHED_MOMENT:
+        return []
+    lines = ["magnetic moments per atom (Bohr mag, integrated by pw.x on a sphere: their "
+             "sum is not exactly the total), from the top plane:"]
+    names, planes = labels(atoms), atoms.get_tags()
+    for i in sorted(range(len(atoms)), key=lambda i: (-planes[i], i)):
+        lines.append(f"  plane {planes.max() - planes[i] + 1:3d}  atom {i + 1:3d}  {names[i]:3s} "
+                     f"{show(sites[i])}")
+    if bulk_sites is not None:
+        species = [tag for tag, _ in config.structure.positions]
+        lines.append(f"  {bulk_label(config)}: " + ";  ".join(
+            f"{s} {show(m).strip()}" for s, m in zip(species, bulk_sites)))
+    return lines
+
+
+def species_line(config):
+    """"species (tags): Cr1 (Cr, start 0.5), ..." (as XBulk's results); used by text
+    when the input has tags."""
+    out = []
+    for tag in config.species:
+        start = by_tag(config.starting_magnetization, tag)
+        angles = by_tag(config.magnetization_angles, tag)
+        out.append(f"{tag} ({element_of(tag)}"
+                   + (f", start {start:g}" if start is not None else "")
+                   + (f", angles {angles[0]:g} {angles[1]:g}"
+                      if angles is not None and config.spin == "noncollinear" else "") + ")")
+    return "species (tags): " + ", ".join(out)
 
 
 def code_version():
@@ -310,7 +439,7 @@ def plots_line(made):
 def text(config, result, plots=None):
     """The text of the results file (see the module docstring). Used by write."""
     surface = config.surface
-    oriented = orient(config.structure, surface.miller)
+    oriented = orient_config(config)
     tol = config.sigma_tol
     final = result.final
     layer_atoms = final.n_atoms / final.layers
@@ -329,12 +458,25 @@ def text(config, result, plots=None):
     add(f"surface {tuple(surface.miller)} of the bulk {bulk};  spin: {config.spin}")
     add("pseudopotentials: " + ", ".join(f"{e} {config.pseudos[e]}" for e in config.elements)
         + f"  (folder {config.pseudo_dir})")
+    if config.species != config.elements:
+        add(species_line(config))
+    if surface.miller_cell is not None:
+        add("the Miller indices refer to surface.miller_cell; on the primitive vectors of "
+            f"structure: {tuple(oriented.p)}")
     moments = [(bulk_label(config), result.bulk_magnetization),
                (f"slab {final.layers} layers {final.vacuum:.2f} A", final.magnetization)]
     if result.super_final is not None:
         s1, s2 = surface.supercell
         moments.append((f"slab {s1}x{s2}", result.super_final.magnetization))
     for line in magnetization_lines(config.spin, config.starting_magnetization, moments):
+        add(line)
+    # every relaxed slab, each once (V0 of the descent is a slab of the layer sweep)
+    slabs = {p.name: p for p in (*result.layer_points, *result.vacuum_points,
+                                 result.super_reference, result.super_final) if p is not None}
+    systems = [(bulk_label(config), [tag for tag, _ in config.structure.positions],
+                result.bulk_magnetization, result.bulk_total, result.bulk_sites)]
+    systems += [(name, labels(p.relaxed), p.magnetization, p.total, p.sites) for name, p in slabs.items()]
+    for line in lost_order(config, systems):
         add(line)
 
     # 2. the slab
@@ -350,7 +492,7 @@ def text(config, result, plots=None):
     if face_exchange(ideal) is None:
         add("NOTE: the two faces are NOT equivalent: sigma is the average of two different "
             "faces; if the slab is polar, add a dipole correction (qe.system: tefield, dipfield)")
-    groups = terminations(oriented)
+    groups = surface_groups(oriented)
     if len(groups) > 1:
         add(f"NOTE: {surface.miller} has {len(groups)} inequivalent terminations "
             f"({'; '.join(str(g) for g in groups)}): this run studied termination "
@@ -441,6 +583,8 @@ def text(config, result, plots=None):
     # 6. the final slab
     add(f"\n== Final slab: {final.layers} layers, vacuum {final.vacuum:.2f} A, relaxed ==")
     _structure(add, final.relaxed)
+    for line in site_lines(config, final.relaxed, final.sites, result.bulk_sites):
+        add(line)
     add("relaxation (against the bulk positions):")
     _relaxation(add, relaxation(ideal, final.relaxed))
 

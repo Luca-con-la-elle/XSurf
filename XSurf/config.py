@@ -23,7 +23,8 @@ This is what makes input_template.yaml usable as it is.
 
 import os
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from math import cos, radians, sin
 from pathlib import Path
 
 import yaml
@@ -60,6 +61,17 @@ SPIN = {
 # The two ways to write the atoms, as XBulk: crystal coordinates of the
 # primitive cell, or Cartesian coordinates in Angstrom.
 POSITION_KEYS = {"positions_crystal": "crystal", "positions_angstrom": "angstrom"}
+
+# Tags of the atoms (user, 2026-12-18): in the positions an atom is written with
+# its element ("Fe") or with a TAG as pw.x allows it, the element followed by a
+# suffix ("Fe1", "Fe2", "Fe_", "Cr-a"), at most 3 characters in all. Every tag is
+# one pw.x species (ATOMIC_SPECIES): e.g. the two sublattices of an
+# antiferromagnet, Fe1 with starting magnetization +0.5 and Fe2 with -0.5. The
+# suffix must start with a digit, "_" or "-", so that "Co" is cobalt and not
+# C + "o" (pw.x would read it the same way; a letter right after the symbol is
+# refused here). element_of reads the element of a tag with this pattern.
+TAG = re.compile(r"^([A-Z][a-z]?)([0-9_-][0-9A-Za-z_-]*)?$")
+TAG_LENGTH = 3                 # pw.x's limit on the length of a species label
 
 # pw.x namelists of the "qe" section. No &CELL: XSurf never moves the cell
 # (every relax is at fixed cell: the vacuum and the in-plane bulk lattice are given).
@@ -141,6 +153,8 @@ class Surface:
     rattle: float                  # Angstrom, supercell only
     rattle_layers: int             # outer layers per face that are rattled
     bulk_reference: str = DEFAULT_BULK_REFERENCE   # one of BULK_REFERENCES (workflow.Replay)
+    miller_cell: tuple | None = None   # three rows, Angstrom: the cell the indices refer to when
+                                   # it is not the one of "structure" (a magnetic cell: slab.miller_reference)
 
 
 @dataclass(frozen=True)
@@ -190,12 +204,22 @@ class Config:
     run_dir: Path                  # parent of the run folder
     outdir: Path                   # parent of pw.x's outdirs (e.g. on $SCRATCH)
     source: Path | None = None     # the YAML file that was read
+    # tag or element -> (angle1, angle2) in degrees, as XBulk (noncollinear only), but
+    # here z is the surface normal and x is u (start_moments); {} if not given
+    magnetization_angles: dict = field(default_factory=dict)
 
     @property
     def elements(self):
-        """The elements of the crystal, in order of first appearance."""
+        """The elements of the crystal (tags read by element_of), in order of
+        first appearance: the keys of pseudos."""
         # dict.fromkeys removes repeated elements and keeps the order
-        return tuple(dict.fromkeys(symbol for symbol, _ in self.structure.positions))
+        return tuple(dict.fromkeys(element_of(tag) for tag, _ in self.structure.positions))
+
+    @property
+    def species(self):
+        """The tags of the crystal in order of first appearance (as XBulk): one
+        pw.x species each (qe_input._set_species). Without tags: elements."""
+        return tuple(dict.fromkeys(tag for tag, _ in self.structure.positions))
 
     @property
     def run_folder(self):
@@ -218,6 +242,54 @@ class Config:
 
 
 # --------------------------------------------------------------------- helpers
+
+def element_of(tag):
+    """The element of an atom's tag: "Fe1" -> "Fe", "Cr-a" -> "Cr", "Co" -> "Co"
+    (TAG). ConfigError if the tag is longer than TAG_LENGTH or its symbol is not
+    an element. As XBulk. Used by Config.elements,
+    load_config, structure.build_atoms, qe_input._set_species, slab.py."""
+    from ase.data import chemical_symbols
+    match = TAG.match(str(tag))
+    if len(str(tag)) > TAG_LENGTH or match is None or match[1] not in chemical_symbols[1:]:
+        raise ConfigError(f"structure: {tag!r} is not an element or a tag of one (element + "
+                          f"suffix starting with a digit, _ or -, at most {TAG_LENGTH} "
+                          "characters, e.g. Fe1)")
+    return match[1]
+
+
+def by_tag(values, tag):
+    """The value of a per-tag entry (starting_magnetization, magnetization_angles)
+    for one tag: its own value, else the value of its element, else None
+    ({"Fe": 0.5} applies to Fe1 and Fe2; {"Fe1": 0.5, "Fe2": -0.5} sets each).
+    As XBulk. Used by qe_input._set_magnetization
+    and start_moments."""
+    if tag in values:
+        return values[tag]
+    return values.get(element_of(tag))
+
+
+def start_moments(config):
+    """{tag: starting moment} of the species that start magnetic: what tells two
+    tags of one element apart for the symmetry of a slab (slab.magnetic_operations)
+    and for the terminations (slab.surface_groups).
+    collinear: a number, starting_magnetization (its sign is up / down);
+    noncollinear: a vector (x, y, z), starting_magnetization along
+    magnetization_angles (default z). In the frame of the slab: z is the surface
+    normal, x is u. {} for spin none, or if nothing starts magnetic.
+    Used by slab.orient_config and output.compensated."""
+    if config.spin == "none":
+        return {}
+    out = {}
+    for tag in config.species:
+        value = by_tag(config.starting_magnetization, tag) or 0.0
+        if config.spin == "noncollinear":
+            polar, azimuth = (radians(a) for a in by_tag(config.magnetization_angles, tag) or (0, 0))
+            out[tag] = (value * sin(polar) * cos(azimuth), value * sin(polar) * sin(azimuth),
+                        value * cos(polar))
+        else:
+            out[tag] = float(value)
+    return out if any(by_tag(config.starting_magnetization, t) for t in config.species) else {}
+
 
 def walltime_seconds(script):
     """Seconds of the "#SBATCH --time=..." (or "-t ...") line of a job script,
@@ -316,7 +388,9 @@ def _surface(data):
                    supercell=supercell,
                    rattle=float(data.get("rattle", DEFAULT_RATTLE)),
                    rattle_layers=int(data.get("rattle_layers", DEFAULT_RATTLE_LAYERS)),
-                   bulk_reference=reference)
+                   bulk_reference=reference,
+                   miller_cell=tuple(tuple(float(x) for x in row) for row in data["miller_cell"])
+                   if "miller_cell" in data else None)
 
 
 def _sweep(data, where, kind):
@@ -349,7 +423,7 @@ def load_config(path, check_pseudos=True):
     the layer sweep, the starting and the minimum vacuum, a pseudopotential file per element, a known spin) and that
     the bulk k-point grid respects the lattice symmetry. Relative folders start
     from the folder of the YAML. Optional entries get their default: prefix
-    (file name), starting_magnetization ({}), surface.termination (0),
+    (file name), starting_magnetization ({}), magnetization_angles ({}), surface.termination (0),
     supercell ([1, 1]), rattle, rattle_layers, bulk_reference (oriented),
     sigma_meV_A2 (1), vacuum_step (1 A), max_extra (3),
     max_restarts (10), thresholds (THRESHOLDS), qe ({}), run_dir (the
@@ -361,7 +435,8 @@ def load_config(path, check_pseudos=True):
     _need(data, REQUIRED, path.name)
 
     structure = _structure(data["structure"])
-    elements = tuple(dict.fromkeys(symbol for symbol, _ in structure.positions))
+    # element_of: the element of each tag (ConfigError for a wrong one)
+    elements = tuple(dict.fromkeys(element_of(tag) for tag, _ in structure.positions))
 
     # pseudopotentials: one existing file per element (the file is not read)
     pseudo_dir = _folder(data["pseudo_dir"], base)
@@ -397,6 +472,8 @@ def load_config(path, check_pseudos=True):
         dual=float(data["dual"]),
         spin=data["spin"],
         starting_magnetization=_given(data.get("starting_magnetization")),
+        magnetization_angles={k: tuple(float(a) for a in v) for k, v in
+                              _given(data.get("magnetization_angles")).items()},
         ecutwfc=float(data["ecutwfc"]),
         kpoints=tuple(int(n) for n in data["kpoints"]),
         surface=_surface(data["surface"]),

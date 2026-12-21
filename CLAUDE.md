@@ -87,8 +87,16 @@ its modules copied and adapted (do not import from XBulk, do not change XBulk fr
   (`VACUUM_BATCH` removed), skipped only if V0 − vacuum_step < minimum_vacuum; a relax that fails after
   the convergence was lost is ignored (`Replay.group(tolerate=True)`, `Result.vacuum_errors`), before
   it the run stops; `sigma_meV_A2` default 1 (was 3). Test of the constant cell:
-  prove_XSurf/Au_111_us_v3. Awaiting the user's commit. Next: species tags (magnetic order) in
-  XSurf, then the reconstruction.
+  prove_XSurf/Au_111_us_v3.
+- 2026-12-21 (user): TAGS as in XBulk (`config.TAG`, `element_of`, `by_tag`, `start_moments`,
+  `magnetization_angles` in the frame of the slab): ASE keeps the element, the tag is the array "label"
+  (`structure.labels`, `make_atoms`; `get_tags()` stays the plane number); planes and terminations by
+  tag, a layer by ELEMENT; `slab.surface_groups` (terminations joined by spin reversal),
+  `slab.magnetic_operations` (spglib magnetic symmetry with time reversal), `surface.miller_cell`
+  (`slab.miller_reference`), `output.lost_order`. Without tags the inputs are the same as before
+  (checked byte by byte). Moments per atom from pw.x (`parser._site_moments`): the order of every
+  calculation against the start (`output.changed_order`), a table for the final slab
+  (`output.site_lines`). Awaiting the user's commit. Next: the reconstruction, to design.
 - Jobs: 1 GPU, 8 CPUs, `pw.x -nk 1`, 2 hours (the user's practice): restarts do the rest.
 - The global log is ~/.xsurf/xsurf.log ($XSURF_HOME in the tests); job script variable $XSURF_NAME.
 

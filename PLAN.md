@@ -8,9 +8,10 @@ Details: [docs/slab_generation.md](docs/slab_generation.md) (the slab from the M
 [docs/surface_energy.md](docs/surface_energy.md) (σ, the fit, the relaxation analysis).
 
 Status (2026-12-21): the range of the vacuum descent (`minimum_vacuum`), its single job array and
-its failures, σ default 1 meV/Å² (user; section 2), awaiting the user's commit. Committed: the
+its failures, σ default 1 meV/Å² (user; section 2), committed; species tags for magnetic order
+(section 4 and docs/slab_generation.md, section 12), awaiting the user's commit. Before: the
 sweep design of 2026-12-18 (layer sweep in ONE cell, extra sweeps in taller cells, vacuum descent at
-N*, no recheck) and everything before. Next: species tags (magnetic order) in XSurf, then the
+N*, no recheck) and everything before. Next: the
 reconstruction; on the cluster `prove_XSurf/Au_111_us_v3` (does the one cell reduce the oscillation of
 σ(N)?).
 
@@ -165,6 +166,7 @@ surface:
   supercell: [1, 1]            # e.g. [2, 2]: final rattled relax (step 3, detection only)
   rattle: 0.05                 # Angstrom, supercell only, fixed seed
   rattle_layers: 2             # outer layers per face (at most N // 2), faces images through an involution
+  # miller_cell: 3 vectors     # the cell of the indices, for magnetic cells (NiO)
   bulk_reference: oriented     # | primitive: the cell of eps_bulk (docs/surface_energy.md, section 2)
 convergence:
   layers: {start: 3, step: 1, nstep: 6}     # start >= 1 (AAA or ABAB stackings); >= 6 slabs
@@ -235,6 +237,18 @@ bulk is not). The results file: a NOTE when the moment vanished everywhere (abso
 faster), a NOTE when the surface is magnetic and the bulk is not, "non-magnetic by
 construction" when every value is 0. Magnetic starts always where bonds may break or radicals
 form (interfaces, dissociations).
+
+**Species tags** (user, 2026-12-21; the same syntax and rules as XBulk): antiferro- and ferrimagnetic
+slabs; docs/slab_generation.md, section 12. Decisions: a layer is counted by element; the
+terminations by tag, joined when they differ by the reversal of every spin; faces equivalent also
+through time reversal; `surface.miller_cell` for magnetic cells with other axes. The results file
+names each calculation whose magnetic order was lost (`output.lost_order`), from the moments per
+atom of pw.x (`parser._site_moments`, collinear and noncollinear formats, read on the user's real
+outputs): the sign of m_i·m_j against that of the start (`output.changed_order`), so a global
+reversal or rotation is the same order; atoms below `output.VANISHED_MOMENT` are listed apart. Without
+them: |total| / absolute more than `output.LOST_ORDER` = 0.5 above the same fraction at the start.
+For every magnetic system the results give the moments of the final slab, plane by plane
+(`output.site_lines`). The same in XBulk.
 
 ## 5. Modules
 

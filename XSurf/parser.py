@@ -60,10 +60,22 @@ ATOMS = re.compile(r"number of atoms/cell\s*=\s*(\d+)")
 KPOINTS = re.compile(r"number of k points\s*=\s*(\d+)")
 CUTOFF = re.compile(rf"kinetic-energy cutoff\s*=\s*({NUMBER})\s*Ry")
 SYMMETRIES = re.compile(r"(\d+)\s+Sym\. Ops\.")
+# "total magnetization = 1.00 Bohr mag/cell" (nspin = 2) or with three numbers,
+# the vector, in noncollinear (as XBulk)
+MAGNETIZATION = re.compile(rf"total magnetization\s*=\s*((?:{NUMBER}\s+){{1,3}})Bohr mag/cell")
 # "absolute magnetization = 0.54 Bohr mag/cell" (as XBulk): the integral of |m(r)|,
 # at every scf iteration (nspin = 2 and noncollinear with magnetization); 0 only
 # if there is no moment anywhere (the total is 0 also for an antiferromagnet)
 ABS_MAGNETIZATION = re.compile(rf"absolute magnetization\s*=\s*({NUMBER})\s*Bohr mag/cell")
+# The moment of each atom, integrated on a sphere around it (its radius R in alat),
+# printed at the end of every scf. nspin = 2: a header, then one row per atom
+#      atom   1 (R=0.412)  charge=  9.4064  magn= -0.0000
+# noncollinear: a block per atom, "atom number    1 relative position : ...", its
+# charge, "magnetization :   mx   my   mz" (_site_moments).
+SITE_HEADER = "Magnetic moment per site"
+SITE_ROW = re.compile(rf"^\s*atom:?\s+(\d+)\s.*?magn[=:]\s*({NUMBER})", re.M)
+SITE_BLOCK = re.compile(rf"atom number\s+(\d+)\s+relative position[^\n]*\n[^\n]*\n"
+                        rf"\s*magnetization\s*:\s*({NUMBER})\s+({NUMBER})\s+({NUMBER})")
 # celldm(1) is alat in bohr with 6 decimals ("lattice parameter (alat)" has only 4)
 ALAT = re.compile(rf"celldm\(1\)\s*=\s*({NUMBER})")
 # "a(1) = (  -0.500000   0.000000   0.500000 )", in units of alat
@@ -137,6 +149,13 @@ class PwOutput:
                                    # (nspin = 1, or noncollinear with every
                                    # starting_magnetization 0). For workflow.Point,
                                    # workflow.Result and output.magnetization_lines
+    magnetization: float | None = None  # last total magnetization (the length of the vector in
+                                   # noncollinear), Bohr magnetons per cell; None without spin.
+                                   # For output.lost_order (tags)
+    site_moments: tuple | None = None  # moment of each atom, in the order of the input, at the
+                                   # end of the last scf (_site_moments): numbers with
+                                   # nspin = 2, (mx, my, mz) in noncollinear. For
+                                   # output.changed_order and output.site_lines
     scf_detail: str | None = None  # why the failed scf failed (scf_diagnosis), or None
     relax_detail: str | None = None  # why the bfgs did not converge (relax_diagnosis), or None
     started: datetime | None = None  # pw.x's start stamp (output.cost_lines)
@@ -247,6 +266,27 @@ def _final_positions(block, cell, alat):
     return tuple((label, tuple(x)) for label, x in zip(labels, coords.tolist()))
 
 
+def _site_moments(text, n_atoms):
+    """The moment of every atom in the last report of the output (SITE_ROW,
+    SITE_BLOCK), Bohr magnetons, or None: without spin, or if the report is not of
+    all the n_atoms atoms (an output cut in the middle). Integrated on a sphere:
+    the sum is close to the total magnetization, not equal (on the user's runs ~6 %
+    more, median: the density between the atoms is polarized the other way); the
+    signs and the differences between planes are what matters. Used by parse_text."""
+    if not n_atoms:
+        return None
+    start = text.rfind(SITE_HEADER)
+    if start >= 0:
+        rows = SITE_ROW.findall(text, start)[:n_atoms]
+        found = [(int(i), float(m)) for i, m in rows]
+    else:
+        rows = SITE_BLOCK.findall(text)[-n_atoms:]
+        found = [(int(i), tuple(float(x) for x in m)) for i, *m in rows]
+    if [i for i, _ in found] != list(range(1, n_atoms + 1)):
+        return None
+    return tuple(m for _, m in found)
+
+
 def scf_diagnosis(text):
     """Why the last scf that did not converge failed, in one line, or None if
     every scf converged (2026-12-16: "an scf did not converge" alone did not
@@ -333,6 +373,7 @@ def parse_text(text, calculation="scf"):
 
     error = ERROR.search(text)
     volume = _last(VOLUME, text)
+    moments = MAGNETIZATION.findall(text)
     return PwOutput(
         calculation=calculation,
         finished=JOB_DONE in text,
@@ -351,6 +392,9 @@ def parse_text(text, calculation="scf"):
         cell=cell,
         positions=positions,
         abs_magnetization=_last(ABS_MAGNETIZATION, text),
+        magnetization=float(np.linalg.norm([float(x) for x in moments[-1].split()]))
+        if moments else None,
+        site_moments=_site_moments(text, _last(ATOMS, text, int)),
         scf_detail=scf_diagnosis(text),
         relax_detail=None if calculation == "scf" or BFGS_CONVERGED in text
         else relax_diagnosis(text),

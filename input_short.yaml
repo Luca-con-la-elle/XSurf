@@ -13,20 +13,23 @@ structure:                         # R  the BULK, as in XBulk: bravais + paramet
   beta:
   gamma:
   cell_vectors:                    #    3 rows [x, y, z], Angstrom
-  positions_crystal:               #    rows [Element, x, y, z], crystal coordinates; OR:
-  positions_angstrom:              #    rows [Element, x, y, z], Angstrom
+  positions_crystal:               #    rows [Element or tag, x, y, z], crystal coordinates; OR:
+  positions_angstrom:              #    rows [Element or tag, x, y, z], Angstrom
+                                   #    tag: Cr1, Cr2 = two species of Cr (antiferromagnet); template
 
 pseudo_dir:                        # R  folder of the UPF files
-pseudos:                           # R  {Element: file, ...}
+pseudos:                           # R  {Element: file, ...} (per element, also with tags)
 dual:                              # R  ecutrho / ecutwfc: 4 NC, 8-12 US/PAW
 spin:                              # R  none | collinear | noncollinear (with spin-orbit)
-starting_magnetization:            # O  {Element: -1..1}; in doubt magnetic (template)
+starting_magnetization:            # O  {Element or tag: -1..1}; in doubt magnetic (template)
+magnetization_angles:              # O  {Element or tag: [angle1, angle2]}, degrees; noncollinear only; z = surface normal
 
 ecutwfc:                           # R  Ry, converged on the bulk
 kpoints:                           # R  [n1, n2, n3] of the bulk primitive cell, converged
 
 surface:                           # R
   miller:                          #    [h, k, l] on the conventional cell; hex also [h, k, i, l]
+  miller_cell:                     # O  3 rows, Angstrom: the cell of the indices, if structure is a magnetic cell (NiO)
   termination: 0                   # O  plane index (XSurf show lists them)
   supercell: [1, 1]                # O  [s1, s2]: final rattled relax: reconstruction? (detection only)
   rattle: 0.05                     # O  Angstrom, supercell only

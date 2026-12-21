@@ -31,21 +31,20 @@ rattle, repeat, symmetric_layers), cli.cmd_show (report), output.py
 (build_slab, repeat, face_exchange, face_involution).
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from fractions import Fraction
 from math import ceil, gcd
 
 import numpy as np
 import spglib
 import spglib.error
-from ase import Atoms
 from ase.build.general_surface import ext_gcd
 from ase.cell import Cell
 
-from .config import ConfigError
+from .config import ConfigError, element_of, start_moments
 from .kpoints import check_grid, reciprocal_vectors
 from .lattice import CENTRING, PRIMITIVE, conventional_parameters, volume
-from .structure import build_atoms
+from .structure import build_atoms, labels, make_atoms
 
 # Two atoms are in the same plane if their heights differ by less than this (Angstrom).
 PLANE_TOL = 0.01
@@ -75,6 +74,35 @@ def conventional_cell(structure):
     if structure.cell_vectors is not None:
         return np.array(structure.cell_vectors, float)
     return Cell.fromcellpar(conventional_parameters(structure.bravais, structure.parameters)).array
+
+
+# surface.miller_cell: its vectors are written on the primitive ones with
+# coefficients that are multiples of 1/MILLER_FRACTION (centred lattices and
+# magnetic cells: halves, thirds, quarters, ...), within MILLER_TOL.
+MILLER_FRACTION, MILLER_TOL = 24, 0.01
+
+
+def miller_reference(structure, primitive, miller_cell=None):
+    """The cell on which the Miller indices are given: conventional_cell, or the
+    user's surface.miller_cell (user, 2026-12-21). The latter is for a magnetic
+    cell: "structure" is then the repeat of the MAGNETIC lattice, with both spin
+    directions in it, whose axes may not be the crystallographic ones: NiO,
+    antiferromagnetic along [111], has the primitive vectors (1, 1/2, 1/2)a, ...,
+    on which the cubic (001) is (1, 1, 2). miller_cell gives the cubic a, b, c, in
+    the same Cartesian frame as "structure".
+    Its vectors are replaced by the nearest rational combinations of the primitive
+    ones, so that a small distortion or rounding of the relaxed magnetic cell does
+    not turn (001) into a plane with huge indices. ConfigError if one is not such
+    a combination: another crystal, or another orientation. Used by orient."""
+    if miller_cell is None:
+        return conventional_cell(structure)
+    exact = np.asarray(miller_cell, float) @ np.linalg.inv(primitive)
+    rational = np.round(exact * MILLER_FRACTION) / MILLER_FRACTION
+    if np.abs(exact - rational).max() > MILLER_TOL or abs(np.linalg.det(rational)) < 1e-6:
+        raise ConfigError("surface.miller_cell: its vectors must be simple fractions of the "
+                          "lattice vectors of structure, in the same Cartesian frame; on the "
+                          f"primitive vectors they are {np.round(exact, 4).tolist()}")
+    return rational @ primitive
 
 
 def plane_normal(conventional, hkl):
@@ -193,8 +221,9 @@ class Plane:
     def composition(self):
         """e.g. "Au" or "ClNa": the atoms of the plane in the 1x1 cell."""
         symbols = [s for s, _, _ in self.atoms]
-        return "".join(f"{s}{symbols.count(s) if symbols.count(s) > 1 else ''}"
-                       for s in sorted(set(symbols)))
+        # a tag ends with a digit or a sign: "Cr1x2", not "Cr12", for two Cr1
+        return "".join(s + (f"{'x' if not s.isalpha() else ''}{symbols.count(s)}"
+                            if symbols.count(s) > 1 else "") for s in sorted(set(symbols)))
 
 
 @dataclass(frozen=True)
@@ -207,13 +236,20 @@ class Oriented:
     coefficients: np.ndarray  # rows cu, cv, cw: integer coefficients on `primitive`
     normal: np.ndarray     # unit vector along G_hkl (user's frame)
     spacing: float         # w . normal = V_prim / A: one period along the normal, Angstrom
-    symbols: tuple         # the atoms of the basis ...
+    symbols: tuple         # the atoms of the basis (tags or elements: structure.labels) ...
     fractions: np.ndarray  # ... in fractions of (u, v, w); the third may be slightly < 0 (a plane at 0)
     plane_of_atom: tuple   # plane index of each atom (in `planes`)
     planes: tuple          # Plane of ONE period (w), from the bottom: what a layer and a termination count
     stacking: tuple        # Plane of the stacking period (repeats periods, letters A, B, C...)
     repeats: int | None    # periods in the stacking period (fcc(111): 3); None: > MAX_STACKING
     rotation: np.ndarray   # rows e1, e2, e3: u along x, the normal along z (build_slab)
+    moments: dict = field(default_factory=dict)   # tag -> starting moment (config.start_moments)
+
+    @property
+    def tagged(self):
+        """Some atom is written with a tag: only then the moments enter the
+        symmetry (magnetic_operations, surface_groups)."""
+        return any(element_of(s) != s for s in self.symbols)
 
     @property
     def vectors(self):
@@ -341,12 +377,23 @@ def find_planes(symbols, fractions, w_lateral, spacing):
     return tuple(plane_of_atom), tuple(planes)
 
 
-def orient(structure, hkl):
+def orient_config(config):
+    """orient for a run: its structure, Miller indices (and their cell) and
+    starting moments. Used by workflow.Replay, output.text, cli.cmd_show."""
+    return orient(config.structure, config.surface.miller, config.surface.miller_cell,
+                  start_moments(config))
+
+
+def orient(structure, hkl, miller_cell=None, moments=None):
     """The oriented bulk cell of surface hkl (steps 1-5 of the module docstring).
-    Used by build_slab, oriented_bulk and cli.cmd_show (through report)."""
+    miller_cell: miller_reference; moments: config.start_moments.
+    Tags are different species here: with a magnetic cell the planes, the
+    surface cell and the stacking are those of the MAGNETIC crystal (Cr(001):
+    planes Cr1 and Cr2 in turn, two kinds).
+    Used by orient_config."""
     bulk = build_atoms(structure)
     primitive = bulk.cell.array
-    conventional = conventional_cell(structure)
+    conventional = miller_reference(structure, primitive, miller_cell)
     normal_g = plane_normal(conventional, hkl)
     normal = normal_g / np.linalg.norm(normal_g)
     p = primitive_miller(hkl, conventional, primitive)
@@ -364,7 +411,7 @@ def orient(structure, hkl):
     w = vectors[2]
     spacing = float(w @ normal)
     w_lateral = np.linalg.lstsq(np.array([u, v]).T, w - spacing * normal, rcond=None)[0]
-    symbols = bulk.get_chemical_symbols()
+    symbols = labels(bulk)
     fractions = one_period(bulk.positions @ np.linalg.inv(vectors), spacing)
     # the stacking: the atoms of `repeats` periods (copies shifted by w); the
     # planes of the first period are the first ones, with the same letters
@@ -378,7 +425,7 @@ def orient(structure, hkl):
     e1 = u / np.linalg.norm(u)
     rotation = np.array([e1, np.cross(normal, e1), normal])
     return Oriented(tuple(hkl), p, primitive, coefficients, normal, spacing, tuple(symbols),
-                    fractions, plane_of_atom, planes, stacking, repeats, rotation)
+                    fractions, plane_of_atom, planes, stacking, repeats, rotation, dict(moments or {}))
 
 
 # ------------------------------------------------- terminations and layers (section 9)
@@ -409,17 +456,54 @@ def terminations(oriented):
     return list(groups.values())
 
 
+def _moment_sequence(oriented, start, sign):
+    """_sequence with every tag replaced by its element and starting moment times
+    `sign`: what a termination is physically. sign -1: every spin reversed."""
+    def physical(tag):
+        moment = np.atleast_1d(oriented.moments.get(tag, 0.0)) * sign + 0.0      # + 0.0: no -0
+        return f"{element_of(tag)} {np.round(moment, 6).tolist()}"
+    planes = oriented.planes
+    keys = [_canonical([(physical(s), x, y) for s, x, y in p.atoms])[0] for p in planes]
+    gaps = [gap for _, gap in _sequence(oriented, start)]
+    return tuple((keys[(start + j) % len(planes)], gaps[j]) for j in range(len(planes)))
+
+
+def surface_groups(oriented):
+    """terminations, with those of the same surface energy joined: also the
+    ones that differ only by the reversal of EVERY spin (time reversal, the same
+    energy without a magnetic field). Cr(001) antiferromagnetic: [[0], [1]], ends
+    on Cr1 (up) or Cr2 (down), one surface: [[0, 1]]. A ferrimagnet keeps its
+    terminations apart. Without tags: terminations. Used by report and output.text."""
+    groups = terminations(oriented)
+    if not oriented.tagged:
+        return groups
+    joined = []
+    for group in groups:
+        both = [_moment_sequence(oriented, group[0], sign) for sign in (1, -1)]
+        same = next((j for j in joined if j[0] in both), None)
+        if same is None:
+            joined.append((both[0], list(group)))
+        else:
+            same[1].extend(group)
+    return [sorted(group) for _, group in joined]
+
+
 def _counts(symbols):
+    """{element: number of atoms}: tags are counted with their element, so that a
+    layer and the stoichiometry are chemical (user, 2026-12-21)."""
     out = {}
     for s in symbols:
-        out[s] = out.get(s, 0) + 1
+        element = element_of(s)
+        out[element] = out.get(element, 0) + 1
     return out
 
 
 def layer_planes(oriented, termination):
     """How many consecutive planes, from `termination`, make one layer: the
     smallest block with the bulk composition (counts proportional to the
-    bulk's). An element: 1. Used by build_slab and report."""
+    bulk's). An element: 1, also when its planes carry different tags (user,
+    2026-12-21: Cr(001) antiferromagnetic counts one plane as a layer; N odd
+    has the same spin on both faces, N even opposite ones). Used by build_slab and report."""
     n = len(oriented.planes)
     if not 0 <= termination < n:
         raise ConfigError(f"surface.termination = {termination}: the planes of one period are "
@@ -430,7 +514,7 @@ def layer_planes(oriented, termination):
     for k in range(1, n + 1):
         plane = oriented.planes[(termination + k - 1) % n]
         for s, _, _ in plane.atoms:
-            block[s] = block.get(s, 0) + 1
+            block[element_of(s)] = block.get(element_of(s), 0) + 1
         total = sum(block.values())
         if set(block) == set(bulk) and all(block[s] * total_bulk == bulk[s] * total for s in bulk):
             return k
@@ -472,7 +556,10 @@ def build_slab(oriented, termination, n_layers, vacuum, supercell=(1, 1)):
     positions[:, 2] += shift
     cell = np.array([u, v, [0.0, 0.0, c]])
     cell[np.abs(cell) < 1e-12] = 0.0
-    slab = Atoms(symbols, positions=positions, cell=cell, pbc=True, tags=tags)
+    slab = make_atoms(symbols, positions=positions, cell=cell, pbc=True, tags=tags)
+    if oriented.tagged and oriented.moments:
+        # the starting moments, for magnetic_operations (pw.x gets them by species)
+        slab.set_array("moment", np.array([oriented.moments[s] for s in symbols], float))
     slab.wrap()
     slab.info.update(hkl=oriented.hkl, termination=termination, layers=n_layers,
                      planes_per_layer=per_layer, vacuum=float(vacuum), supercell=(1, 1),
@@ -501,8 +588,8 @@ def oriented_bulk(oriented):
     rotation = oriented.rotation
     cell = oriented.vectors @ rotation.T
     cell[np.abs(cell) < 1e-12] = 0.0
-    atoms = Atoms(oriented.symbols, scaled_positions=np.mod(oriented.fractions, 1.0),
-                  cell=cell, pbc=True)
+    atoms = make_atoms(oriented.symbols, scaled_positions=np.mod(oriented.fractions, 1.0),
+                       cell=cell, pbc=True)
     atoms.info.update(hkl=oriented.hkl, rotation=rotation)
     return atoms
 
@@ -546,7 +633,7 @@ def check_slab(slab, oriented):
                 f"vacuum {vacuum:.4f} A"))
     # 5. atoms on bulk sites (up to one translation), bulk composition
     basis = np.mod(build_frac(oriented), 1.0)
-    symbols = slab.get_chemical_symbols()
+    symbols = labels(slab)
     user = (slab.positions - [0, 0, slab.info["shift"]]) @ rotation
     on_sites = False
     for b0 in range(len(oriented.symbols)):
@@ -585,6 +672,34 @@ def _same_site3(a, b):
 
 # ------------------------------------------------------------ 8. symmetry, rattle, k
 
+def magnetic_operations(slab, symprec=1e-3):
+    """(rotations, translations) of the symmetry of a slab from spglib, in
+    fractional coordinates; None if spglib finds none.
+
+    A slab with tags (array "moment", build_slab): the magnetic space group of
+    the starting moments (spglib.get_magnetic_symmetry), operations combined with
+    time reversal included. Time reversal turns every spin and leaves the energy
+    and the forces as they are, so two faces that differ only by the direction of
+    ALL their spins are the same surface: Cr(001) antiferromagnetic with N even
+    (one face up, the other down). Moments: numbers (collinear, no spin-orbit:
+    the spins do not follow the rotations of space, is_axial False) or axial vectors
+    (noncollinear with spin-orbit). In collinear pw.x does not use the operations
+    with time reversal: the relax starts symmetric and stays so up to noise.
+    Without tags: the space group (spglib.get_symmetry). Used by face_exchange and
+    face_involution."""
+    cell = (slab.cell.array, slab.get_scaled_positions(), slab.numbers)
+    try:
+        if slab.has("moment"):
+            moments = slab.get_array("moment")
+            found = spglib.get_magnetic_symmetry((*cell, moments), symprec=symprec,
+                                                 is_axial=moments.ndim == 2)
+        else:
+            found = spglib.get_symmetry(cell, symprec=symprec)
+    except spglib.error.SpglibError:
+        return None
+    return None if found is None else (found["rotations"], found["translations"])
+
+
 def face_exchange(slab, symprec=1e-3):
     """A symmetry operation of the slab that exchanges its two faces (rotation
     with z -> -z: an inversion, a mirror parallel to the surface or a 2-fold
@@ -592,15 +707,13 @@ def face_exchange(slab, symprec=1e-3):
     None if the two faces are not equivalent (then sigma from the slab is the
     average of two different faces: a note in the results).
     Used by report and output.py (the note on inequivalent faces); the rattle
-    needs more: face_involution."""
+    needs more: face_involution. Tags: magnetic_operations."""
     lattice = slab.cell.array
-    try:
-        dataset = spglib.get_symmetry((lattice, slab.get_scaled_positions(), slab.numbers),
-                                      symprec=symprec)
-    except spglib.error.SpglibError:
+    operations = magnetic_operations(slab, symprec)
+    if operations is None:
         return None
     to_cart = lattice.T                                  # columns a1, a2, a3
-    for r, t in zip(dataset["rotations"], dataset["translations"]):
+    for r, t in zip(*operations):
         cartesian = to_cart @ r @ np.linalg.inv(to_cart)
         if cartesian[2, 2] < -0.999:
             return cartesian, t
@@ -623,16 +736,15 @@ def face_involution(slab, symprec=1e-3):
     Preference: inversion, then the mirror parallel to the surface, then a
     2-fold axis in the plane (all involutions). Used by rattle and
     symmetric_layers (workflow, step 4); face_exchange (any operation) says only
-    whether the faces are the same surface."""
+    whether the faces are the same surface. Tags: magnetic_operations (S^2 = 1 holds
+    for the spins too: time reversal twice is nothing)."""
     lattice = slab.cell.array
-    try:
-        dataset = spglib.get_symmetry((lattice, slab.get_scaled_positions(), slab.numbers),
-                                      symprec=symprec)
-    except spglib.error.SpglibError:
+    operations = magnetic_operations(slab, symprec)
+    if operations is None:
         return None
     to_cart = lattice.T                                  # columns a1, a2, a3
     found = {}
-    for r, t in zip(dataset["rotations"], dataset["translations"]):
+    for r, t in zip(*operations):
         cartesian = to_cart @ r @ np.linalg.inv(to_cart)
         if cartesian[2, 2] > -0.999 or not np.array_equal(r @ r, np.eye(3, dtype=int)):
             continue
@@ -774,6 +886,17 @@ def report(oriented, slab):
     groups = terminations(oriented)
     lines += ["", "Terminations (equivalent starting planes grouped): "
               + "; ".join(str(g) for g in groups)]
+    joined = surface_groups(oriented)
+    if len(joined) < len(groups):
+        lines.append("  same surface energy" + (", every spin reversed: " if oriented.moments
+                                                 else " (no starting moments): ")
+                     + "; ".join(str(g) for g in joined))
+    if oriented.moments and oriented.tagged:
+        lines.append("Starting moments: " + ", ".join(
+            f"{t} {np.round(m, 4).tolist() if np.ndim(m) else format(m, 'g')}"
+            for t, m in oriented.moments.items())
+            + ("   (vectors: z = surface normal, x = u)" if any(
+                np.ndim(m) for m in oriented.moments.values()) else ""))
     lines += ["", f"Slab: {slab.info['layers']} layers x {slab.info['planes_per_layer']} plane(s), "
               f"vacuum {slab.info['vacuum']:.2f} A, termination {slab.info['termination']}, "
               f"{len(slab)} atoms, c = {slab.cell[2, 2]:.4f} A"]

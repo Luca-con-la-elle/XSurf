@@ -90,6 +90,30 @@ Choose `termination` here when there is more than one (compounds, hcp(10-10), ..
 - **Every slab is checked**: normal along G_hkl, in-plane vectors of the bulk lattice, primitive
   cell, c perpendicular, atoms on bulk sites. A failure is a bug of XSurf: tell its author.
 
+### Antiferromagnets: tags
+
+As in XBulk, paste its `structure` with the tags and give each its start:
+
+```yaml
+structure:
+  bravais: sc
+  a: 2.88
+  positions_crystal: [[Cr1, 0, 0, 0], [Cr2, 0.5, 0.5, 0.5]]
+pseudos: {Cr: Cr.upf}                             # per element
+starting_magnetization: {Cr1: 0.5, Cr2: -0.5}
+```
+
+- The planes and terminations are those of the magnetic crystal: Cr(001) ends on Cr1 or Cr2, the
+  same surface with every spin reversed (`XSurf show` says so). A **layer** is counted by element:
+  one plane of Cr. N odd has the same spin on both faces, N even opposite spins.
+- `surface.miller_cell`: if the magnetic cell has other axes than the crystal (NiO), the cell the
+  indices refer to; otherwise `[0, 0, 1]` would be another surface.
+- `magnetization_angles` (noncollinear): z is the **surface normal**, not the z of the bulk.
+- XSurf reads the **moment of every atom** from pw.x's output and compares the bulk and every slab
+  with the order of the start: a NOTE names the calculations where some atom is turned against
+  the others, or lost its moment, and which atoms. Every spin reversed is the same order. (Without
+  the moments per atom in the output it falls back on the total magnetization.)
+
 ### The convergence, in short
 
 - σ itself is converged, in meV/Å², with the tolerance `sigma_meV_A2` (default 1 meV/Å², ≈ 2 %
@@ -232,7 +256,8 @@ output, the line of `slurm-<job>_<task>.out` that says why (time limit, memory, 
     it is in the fit (`x`), Boettger's σ, the relaxation energy (relaxes from the ideal slab),
     Δd12 and Δd23; the vacuum descent: per vacuum σ, σ − σ(V0), σ − σ_fit, where it was LOST, the
     relaxes that failed after the loss;
-  - the final relaxed slab as `CELL_PARAMETERS angstrom` and `ATOMIC_POSITIONS angstrom`, and
+  - the final relaxed slab as `CELL_PARAMETERS angstrom` and `ATOMIC_POSITIONS angstrom`, the
+    magnetic moment of each atom (if any) with the bulk's, and
     its relaxation plane by plane (displacement from the bulk position, Δd_ij %, rumpling,
     lateral displacement, top/bottom asymmetry);
   - the supercell (if asked): its σ against the 1x1 one, RECONSTRUCTION or not, its structure;

@@ -93,9 +93,9 @@ from . import output as output_module      # `output` is also a pw.x output in R
 from .convergence import converged_layers, first_failure, fit_window, next_sweep
 from .parser import read_output
 from .qe_input import calculation_name, pw_input
-from .slab import (build_slab, kpoint_grids, orient, oriented_bulk, rattle, repeat,
+from .slab import (build_slab, kpoint_grids, orient_config, oriented_bulk, rattle, repeat,
                    symmetric_layers)
-from .structure import build_atoms
+from .structure import build_atoms, labels as species_labels
 from .surface import fit, per_surface_atom, surface_energy
 
 # Most submissions from scratch of one calculation (a failed calculation is
@@ -180,6 +180,9 @@ class Point:
     magnetization: float | None = None   # absolute magnetization of the relaxed slab (Bohr
                                    # mag. per cell), None if not computed (output.magnetization_lines)
     height: float | None = None    # Angstrom, c of the cell
+    total: float | None = None     # total magnetization (its length in noncollinear), as
+                                   # magnetization; for output.lost_order
+    sites: tuple | None = None     # moment of each atom of `relaxed` (parser._site_moments)
 
 
 @dataclass(frozen=True)
@@ -215,6 +218,8 @@ class Result:
                                    # failed after the loss (not in vacuum_points; only reported)
     bulk_magnetization: float | None = None   # absolute magnetization of the bulk reference
                                    # (Bohr mag. per cell), None if not computed
+    bulk_total: float | None = None   # its total magnetization (output.lost_order)
+    bulk_sites: tuple | None = None   # the moment of each of its atoms
 
 
 def thickness(atoms):
@@ -256,7 +261,7 @@ class Replay:
         self.records = []              # complete groups, for plots.write (Record)
         self.pending = None            # dry: (phase, done, of) where the walk stopped
         surface = config.surface
-        self.oriented = orient(config.structure, surface.miller)
+        self.oriented = orient_config(config)
         self.bulk_atoms = oriented_bulk(self.oriented)
         primitive = build_atoms(config.structure)
         probe = build_slab(self.oriented, surface.termination, config.layers.start,
@@ -437,6 +442,7 @@ class Replay:
                                    nosym=self.bulk_nosym)])
         self.eps = output.energy / output.n_atoms
         self.bulk_magnetization = output.abs_magnetization     # for the Result
+        self.bulk_total, self.bulk_sites = output.magnetization, output.site_moments
         return output.pressure
 
     def ideal_thickness(self, layers):
@@ -502,8 +508,8 @@ class Replay:
                 out.append(None)
                 continue
             relaxed = calc.atoms.copy()
-            labels = [label for label, _ in output.positions]
-            if labels != relaxed.get_chemical_symbols():
+            # pw.x writes back the species of the input: the tags
+            if [label for label, _ in output.positions] != species_labels(relaxed):
                 raise Failed(f"{calc.phase}/{calc.name}: the relaxed atoms do not match the input")
             relaxed.set_scaled_positions(np.array([x for _, x in output.positions]))
             s1, s2 = calc.supercell
@@ -519,7 +525,7 @@ class Replay:
                 per_surface_atom(output.energy, output.n_atoms, self.eps, layer_atoms) * 1000,
                 surface_energy(output.energy, output.n_atoms, self.eps, area),
                 (first - output.energy) / (2 * area) if calc.ideal else None,
-                output.abs_magnetization, calc.height))
+                output.abs_magnetization, calc.height, output.magnetization, output.site_moments))
             if calc.supercell == (1, 1):
                 self.relaxed.setdefault((calc.layers, round(calc.height, 4)), relaxed)
         return out
@@ -652,7 +658,8 @@ class Replay:
             vacuum=v_star, layers_max=layer_points[-1].layers, final=final,
             super_final=super_final, super_reference=super_reference,
             super_delta=delta, reconstruction=reconstruction, super_layers=super_n,
-            bulk_magnetization=self.bulk_magnetization)
+            bulk_magnetization=self.bulk_magnetization, bulk_total=self.bulk_total,
+            bulk_sites=self.bulk_sites)
 
 
 def advance(config, log, states, run=subprocess.run):
