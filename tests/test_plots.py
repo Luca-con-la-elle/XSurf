@@ -14,9 +14,7 @@ from XSurf.output import cost_lines, results_path
 from XSurf.parser import parse_text, run_interval
 
 
-def basic(layers, vacuum, supercell):
-    """meV per surface atom: the layers converge at 6, the vacuum at 10 A."""
-    return (20.0 if layers < 6 else 0.0) + (20.0 if vacuum < 9.9 else 0.0)
+from test_workflow import basic          # layers converged at 4 (one sweep), vacuum at 10 A
 
 
 def names(config):
@@ -24,8 +22,8 @@ def names(config):
     return sorted(p.name for p in plots.folder(config).glob("*.pdf"))
 
 
-EXPECTED = ["Au_1_layers_E_vs_Natoms.pdf", "Au_1_layers_d_vs_N.pdf",
-            "Au_1_layers_sigma_vs_N.pdf", "Au_2_vacuum_d_vs_vacuum.pdf",
+EXPECTED = ["Au_1_layers_p1_E_vs_Natoms.pdf", "Au_1_layers_p1_d_vs_N.pdf",
+            "Au_1_layers_p1_sigma_vs_N.pdf", "Au_2_vacuum_d_vs_vacuum.pdf",
             "Au_2_vacuum_sigma_vs_vacuum.pdf"]
 
 
@@ -41,9 +39,9 @@ def test_plots_of_a_run(make_config, cluster):
 
 
 def test_plot_command_draws_only_complete_groups(make_config, cluster, capsys):
-    """XSurf plot after a run where one slab of the vacuum sweep is missing:
-    the layer sweep is drawn, the vacuum sweep and what comes after it are
-    not; nothing is written in the log, nothing submitted."""
+    """XSurf plot after a run where one slab of the vacuum descent is missing:
+    the layer sweep and its fit are drawn, the descent and what comes after it
+    are not; nothing is written in the log, nothing submitted."""
     config = make_config()
     status, _, _ = run_to_end(config, cluster, Model(offset=basic))
     assert status == "done"
@@ -53,7 +51,8 @@ def test_plot_command_draws_only_complete_groups(make_config, cluster, capsys):
         old.unlink()
     lines, calls = len(Log().entries), len(cluster.submitted)
     assert cli.main(["plot", str(config.source)], run=cluster) == 0
-    assert names(config) == ["Au_1_layers_d_vs_N.pdf", "Au_1_layers_sigma_vs_N.pdf"]
+    assert names(config) == ["Au_1_layers_p1_E_vs_Natoms.pdf", "Au_1_layers_p1_d_vs_N.pdf",
+                             "Au_1_layers_p1_sigma_vs_N.pdf"]
     assert "stopped at 2_vacuum" in capsys.readouterr().out
     assert len(Log().entries) == lines and len(cluster.submitted) == calls
 

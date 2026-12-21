@@ -20,6 +20,9 @@ def test_show(tmp_path, capsys):
     assert main(["show", str(path), "--layers", "4", "--xyz", str(xyz)]) == 0
     out = capsys.readouterr().out
     assert "stacking: A B C" in out and "FAILED" not in out and "supercell 2x2" in out
+    # the cell of the first layer sweep: 7 layers (6 spacings of 2.3556 A) + 12 A
+    assert "first layer sweep: one cell, c = 26.1335 A (7 layers + 12 A)" in out
+    assert "3: 21.42" in out and "7: 12.00" in out
     assert len(read(xyz)) == 16                      # 4 layers x 1 atom x 2x2
 
 

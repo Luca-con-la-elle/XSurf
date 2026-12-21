@@ -26,26 +26,37 @@ def test_results_file(make_config, cluster):
             "surface (1, 1, 1) of the bulk bravais fcc: a = 4.08",
             "angle 120.00 deg, area 7.2081 A^2", "stacking: A(Au) B(Au) C(Au)",
             "a layer = 1 plane(s), 1 atom(s)",
-            "converged: 6 layers, vacuum 10 A   (most converged computed: 9 layers, 16 A)",
+            "converged: 4 layers, vacuum 10.16 A   (cell c = 17.1335 A)",
+            "layer sweeps: 1 (the last: 3-7 layers, all in one cell, c = 26.1335 A = 7 layers + 12 A)",
             "sigma = 48.556 meV/A^2 = 0.7780 J/m^2   (350.00 meV per surface atom)",
-            "fit (Fiorentini-Methfessel) through the 4 converged slabs (6-9 layers, 12 A)",
-            "fit - direct: +0.000 meV/A^2   tolerance 0.5   within",
-            "== Layer sweep (vacuum 12 A) ==", "== Vacuum sweep (6 layers) ==",
-            "recheck: 9 layers at 10 A vs 6 layers", "passes: 1",
+            "fit (Fiorentini-Methfessel) through the thickest 4 of 5 slabs (4-7 layers): "
+            "sigma_fit = 48.556",
+            "sigma(N*, V*) - sigma_fit: -0.000 meV/A^2   tolerance 0.5   within",
+            "== Layer sweep 1 (one cell, c = 26.1335 A) ==", "== Vacuum descent (4 layers, step 1 A) ==",
+            "V* = 10.16 A: the last vacuum within 0.5 meV/A^2 of sigma(V0) and of sigma_fit",
             "CELL_PARAMETERS angstrom", "ATOMIC_POSITIONS angstrom",
             "top/bottom asymmetry of the spacings: 0.000 %",
             "ecutrho = 200 Ry (dual = 4, your choice)", "note: Au.upf: ?; no suggested cutoffs",
             "slab 1x1 8 8 1, oriented bulk 8 8 8", "P = 0.30 kbar   (~0 if a is the equilibrium",
-            "tolerance: 0.5 meV/A^2 on sigma (layers and vacuum: every slab from N* on within it of sigma(last))", "qe settings: system: degauss = 0.01"):
+            "tolerance: 0.5 meV/A^2 on sigma (layers: every slab from N* on within it of "
+            "sigma(N_max) and sigma_fit; vacuum: within it of sigma(N*, V0) and sigma_fit)",
+            "max_extra = 3 extra layer sweeps", "qe settings: system: degauss = 0.01"):
         assert expected in text, expected
     assert "Supercell" not in text and "NOT equivalent" not in text
-    # the layer table: one row per slab, the chosen one marked, the model's
-    # relaxation energy (20 meV per surface atom = 2.775 meV/A^2) and Dd12 = -2 %
-    # (no columns of the fit N..last since 2026-12-17: the rule is on sigma only)
-    rows = [line for line in text.split("== Layer sweep")[1].split("E_relax:")[0].splitlines()
+    # the layer table: one row per slab, the vacuum of each in the one cell, the
+    # distances from sigma(N_max) and sigma_fit, the fit window (x), the chosen
+    # one marked, the model's relaxation energy (20 meV per surface atom =
+    # 2.775 meV/A^2) and Dd12 = -2 %
+    rows = [line for line in text.split("== Layer sweep")[1].split("rule:")[0].splitlines()[1:]
             if line.strip()[:1].isdigit()]
-    assert len(rows) == 7 and rows[3].endswith(" <")
-    assert all(row.split()[7] == "2.775" and row.split()[8] == "-2.00" for row in rows)
+    assert len(rows) == 5 and rows[1].endswith(" <")
+    assert [row.split()[2] for row in rows] == ["21.52", "19.16", "16.81", "14.45", "12.09"]
+    assert rows[0].split()[6:8] == ["+2.775", "+2.775"] and "x" not in rows[0].split()
+    assert all(row.split()[8] == "x" for row in rows[1:])
+    assert all("2.775   -2.00" in row for row in rows)
+    # the descent: V0 first, the loss marked, the ones after it only reported
+    descent = text.split("== Vacuum descent")[1].split("V* =")[0]
+    assert descent.count("LOST") == 1 and descent.count("(after the loss)") == 2
 
 
 def test_results_file_with_reconstruction(make_config, cluster):

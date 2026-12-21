@@ -7,15 +7,20 @@ before "DONE" in the log), as in XBulk. Plain text, for a person to read:
      PLAN.md (magnetization_lines, as XBulk's);
   2. the slab: surface cell, stacking, termination, layers, symmetry of the faces;
   3. the result: N*, V*, the surface energy (meV/A^2, J/m^2, meV per surface
-     atom) and the fit through the converged slabs, compared with it
-     (docs/surface_energy.md, sections 1-4);
-  4. the layer sweep: per slab the direct sigma, Boettger's, the relaxation
-     energy (relaxes from the ideal slab only, user 2026-12-15), and the first
-     two interlayer relaxations Dd12, Dd23 (surface.relaxation);
-  5. the vacuum sweep; the recheck;
+     atom) and the fit through the thickest slabs of the last layer sweep (the
+     fit window, convergence.fit_window), compared with it (docs/surface_energy.md,
+     sections 1-4, 6);
+  4. the last layer sweep (one cell for every slab): per slab its vacuum, the
+     direct sigma and its distance from the two references of the rule
+     (sigma(N_max), sigma_fit), Boettger's sigma, the relaxation energy (relaxes
+     from the ideal slab only, user 2026-12-15), and the first two interlayer
+     relaxations Dd12, Dd23 (surface.relaxation);
+  5. the vacuum descent at N*: per vacuum sigma and its distance from
+     sigma(N*, V0) and sigma_fit, where the convergence was lost, or a NOTE
+     when no vacuum lost it (user, 2026-12-18);
   6. the final slab, ready for pw.x (CELL_PARAMETERS, ATOMIC_POSITIONS in
      Angstrom), and its relaxation plane by plane (docs/surface_energy.md, section 8);
-  7. the supercell, if any (step 4, detection only): its surface energy
+  7. the supercell, if any (step 3, detection only): its surface energy
      against the 1x1 one at the same layers (reconstruction?), the space
      groups of the ideal and the relaxed supercell, its structure and
      relaxation; the convergence of a reconstruction is not verified;
@@ -42,6 +47,10 @@ from .kpoints import spacings
 from .parser import run_interval
 from .slab import build_slab, face_exchange, orient, repeat, terminations
 from .surface import EV_PER_A2_IN_J_PER_M2, boettger, relaxation
+
+# Steps added on top of N_max by an extra layer sweep (workflow.EXTRA_STEPS; not
+# imported: workflow imports this module).
+EXTRA_LAYER_STEPS = 3
 
 # Usual ecutrho / ecutwfc per kind of pseudopotential (UPF pseudo_type), as XBulk.
 USUAL_DUAL = {"NC": "4", "SL": "4", "US": "8-12", "PAW": "8-12"}
@@ -321,7 +330,7 @@ def text(config, result, plots=None):
     add("pseudopotentials: " + ", ".join(f"{e} {config.pseudos[e]}" for e in config.elements)
         + f"  (folder {config.pseudo_dir})")
     moments = [(bulk_label(config), result.bulk_magnetization),
-               (f"slab {final.layers} layers {final.vacuum:g} A", final.magnetization)]
+               (f"slab {final.layers} layers {final.vacuum:.2f} A", final.magnetization)]
     if result.super_final is not None:
         s1, s2 = surface.supercell
         moments.append((f"slab {s1}x{s2}", result.super_final.magnetization))
@@ -350,33 +359,38 @@ def text(config, result, plots=None):
 
     # 3. the result
     add("\n== Surface energy ==")
-    add(f"converged: {final.layers} layers, vacuum {final.vacuum:g} A   "
-        f"(most converged computed: {result.layers_max} layers, {result.vacuum_max:g} A)")
+    add(f"converged: {final.layers} layers, vacuum {final.vacuum:.2f} A   (cell c = "
+        f"{final.height:.4f} A)")
+    first, last = result.layer_points[0].layers, result.layers_max
+    add(f"layer sweeps: {result.sweeps} (the last: {first}-{last} layers, all in one cell, "
+        f"c = {result.layer_height:.4f} A = {last} layers + {config.starting_vacuum:g} A)")
     add(f"sigma = {_sigma(final.sigma)}   ({final.per_atom:.2f} meV per surface atom)")
     fit = result.fit
-    if fit is not None:
-        error = f" +- {fit.sigma_error * 1000:.3f}" if fit.sigma_error is not None else ""
-        add(f"fit (Fiorentini-Methfessel) through the {fit.n_points} converged slabs "
-            f"({result.layer_points[-fit.n_points].layers}-{result.layer_points[-1].layers} layers, "
-            f"{result.layer_vacuum:g} A): sigma = {fit.sigma * 1000:.3f}{error} meV/A^2")
-        difference = (fit.sigma - final.sigma) * 1000
-        add(f"  fit - direct: {difference:+.3f} meV/A^2   tolerance {tol:g}   "
-            f"{_check(difference, tol)}")
-        slope = (fit.eps - result.eps_bulk) * 1000
-        # sigma(N) = (E - N_at eps_bulk) / 2A drifts by N_at (eps_fit - eps_bulk) / 2A:
-        # per layer, layer_atoms of them (docs/surface_energy.md, section 2)
-        drift = layer_atoms * slope / (2 * area)
-        add(f"  slope - eps_bulk: {slope:+.3f} meV/atom -> sigma drifts by {drift:+.3f} "
-            f"meV/A^2 per layer   (large: slabs and {bulk_label(config)} are not consistent)")
+    sigma_fit = fit.sigma * 1000
+    window = result.layer_points[-result.fit_points:]
+    error = f" +- {fit.sigma_error * 1000:.3f}" if fit.sigma_error is not None else ""
+    add(f"fit (Fiorentini-Methfessel) through the thickest {result.fit_points} of "
+        f"{len(result.layer_points)} slabs ({window[0].layers}-{window[-1].layers} layers): "
+        f"sigma_fit = {sigma_fit:.3f}{error} meV/A^2")
+    difference = final.sigma * 1000 - sigma_fit
+    add(f"  sigma(N*, V*) - sigma_fit: {difference:+.3f} meV/A^2   tolerance {tol:g}   "
+        f"{_check(difference, tol)}")
+    slope = (fit.eps - result.eps_bulk) * 1000
+    # sigma(N) = (E - N_at eps_bulk) / 2A drifts by N_at (eps_fit - eps_bulk) / 2A:
+    # per layer, layer_atoms of them (docs/surface_energy.md, section 2)
+    drift = layer_atoms * slope / (2 * area)
+    add(f"  slope - eps_bulk: {slope:+.3f} meV/atom -> sigma drifts by {drift:+.3f} "
+        f"meV/A^2 per layer   (large: slabs and {bulk_label(config)} are not consistent)")
 
-    # 4. the layer sweep
+    # 4. the last layer sweep
     points = result.layer_points
     sigma_b = boettger([p.n_atoms for p in points], [p.energy for p in points], area)
-    add(f"\n== Layer sweep (vacuum {result.layer_vacuum:g} A) ==")
-    add(f"{'N':>3s} {'atoms':>5s} {'E (eV)':>16s} {'sigma meV/A^2':>13s} {'J/m^2':>7s}"
-        f" {'meV/atom':>9s} {'Boettger':>9s} {'E_relax':>8s}"
-        f" {'Dd12 %':>7s} {'Dd23 %':>7s}")
-    for p, b in zip(points, sigma_b):
+    sigma_last = points[-1].sigma * 1000
+    add(f"\n== Layer sweep {result.sweeps} (one cell, c = {result.layer_height:.4f} A) ==")
+    add(f"{'N':>3s} {'atoms':>5s} {'vac (A)':>7s} {'E (eV)':>16s} {'sigma meV/A^2':>13s}"
+        f" {'J/m^2':>7s} {'-s(Nmax)':>8s} {'-s_fit':>8s} {'fit':>3s} {'Boettger':>9s}"
+        f" {'E_relax':>8s} {'Dd12 %':>7s} {'Dd23 %':>7s}")
+    for k, (p, b) in enumerate(zip(points, sigma_b)):
         planes = relaxation(ideal_slab(config, oriented, p), p.relaxed).planes
         d12 = f"{planes[0].spacing_change:+7.2f}" if len(planes) > 1 and \
             planes[0].spacing_change is not None else f"{'-':>7s}"
@@ -384,31 +398,46 @@ def text(config, result, plots=None):
             planes[1].spacing_change is not None else f"{'-':>7s}"
         boett = f"{b * 1000:9.3f}" if b is not None else f"{'-':>9s}"
         relax = f"{p.relaxation * 1000:8.3f}" if p.relaxation is not None else f"{'-':>8s}"
+        in_fit = "x" if k >= len(points) - result.fit_points else ""
         mark = " <" if p.layers == final.layers else ""
-        add(f"{p.layers:3d} {p.n_atoms:5d} {p.energy:16.6f} {p.sigma * 1000:13.3f}"
-            f" {p.sigma * EV_PER_A2_IN_J_PER_M2:7.4f} {p.per_atom:9.2f} {boett}"
-            f" {relax} {d12} {d23}{mark}")
+        add(f"{p.layers:3d} {p.n_atoms:5d} {p.vacuum:7.2f} {p.energy:16.6f}"
+            f" {p.sigma * 1000:13.3f} {p.sigma * EV_PER_A2_IN_J_PER_M2:7.4f}"
+            f" {p.sigma * 1000 - sigma_last:+8.3f} {p.sigma * 1000 - sigma_fit:+8.3f}"
+            f" {in_fit:>3s} {boett} {relax} {d12} {d23}{mark}")
+    add(f"rule: N* = first N with >= 3 slabs after it and every slab from N on within "
+        f"{tol:g} meV/A^2 of sigma(N_max) and of sigma_fit; fit: the slabs marked x")
     add("E_relax: (E_first - E_final) / 2A, meV/A^2, only for relaxes from the ideal slab")
+    if result.sweeps > 1:
+        add(f"the earlier sweeps (1_layers_p1 ... 1_layers_p{result.sweeps - 1}) found no N*: "
+            "see their plots")
 
-    # 5. the vacuum sweep and the recheck
-    add(f"\n== Vacuum sweep ({final.layers} layers) ==")
-    add(f"{'vacuum (A)':>10s} {'E (eV)':>16s} {'sigma meV/A^2':>13s} {'meV/atom':>9s}")
-    for p in result.vacuum_points:
-        mark = " <" if p.vacuum == final.vacuum else ""
-        add(f"{p.vacuum:10g} {p.energy:16.6f} {p.sigma * 1000:13.3f} {p.per_atom:9.2f}{mark}")
-    check = result.check
-    difference = (check.sigma - final.sigma) * 1000
-    add(f"recheck: {check.layers} layers at {check.vacuum:g} A vs {final.layers} layers: "
-        f"{difference:+.3f} meV/A^2   tolerance {tol:g}   {_check(difference, tol)}")
-    add(f"passes: {result.passes}   (more than 1: the convergence was lost and found again)")
+    # 5. the vacuum descent
+    v_points = result.vacuum_points
+    reference = v_points[0].sigma * 1000
+    add(f"\n== Vacuum descent ({final.layers} layers, step {config.vacuum_step:g} A) ==")
+    add(f"{'vacuum (A)':>10s} {'c (A)':>9s} {'E (eV)':>16s} {'sigma meV/A^2':>13s}"
+        f" {'-s(V0)':>8s} {'-s_fit':>8s} {'meV/atom':>9s}")
+    for k, p in enumerate(v_points):
+        if result.vacuum_failed is not None and k >= result.vacuum_failed:
+            status = "  LOST" if k == result.vacuum_failed else "  (after the loss)"
+        else:
+            status = "  <" if p is final else ""
+        add(f"{p.vacuum:10.2f} {p.height:9.4f} {p.energy:16.6f} {p.sigma * 1000:13.3f}"
+            f" {p.sigma * 1000 - reference:+8.3f} {p.sigma * 1000 - sigma_fit:+8.3f}"
+            f" {p.per_atom:9.2f}{status}")
+    if result.vacuum_failed is None:
+        add("NOTE: no vacuum lost convergence: V* is the smallest vacuum > 0 of the descent")
+    else:
+        add(f"V* = {final.vacuum:.2f} A: the last vacuum within {tol:g} meV/A^2 of "
+            "sigma(V0) and of sigma_fit before the first one outside")
 
     # 6. the final slab
-    add(f"\n== Final slab: {final.layers} layers, vacuum {final.vacuum:g} A, relaxed ==")
+    add(f"\n== Final slab: {final.layers} layers, vacuum {final.vacuum:.2f} A, relaxed ==")
     _structure(add, final.relaxed)
     add("relaxation (against the bulk positions):")
     _relaxation(add, relaxation(ideal, final.relaxed))
 
-    # 7. the supercell (step 4: detection only, workflow.Replay.walk)
+    # 7. the supercell (step 3: detection only, workflow.Replay.walk)
     s1, s2 = surface.supercell
     if result.super_final is not None:
         sp, ref = result.super_final, result.super_reference
@@ -419,7 +448,7 @@ def text(config, result, plots=None):
             add(f"at {sp.layers} layers, not {result.layers}: the first number of layers >= N* "
                 "whose two faces are images through an involution (one face studied, not an "
                 "average)")
-        add(f"1x1 at {ref.layers} layers, {ref.vacuum:g} A: sigma = {_sigma(ref.sigma)}")
+        add(f"1x1 at {ref.layers} layers, {ref.vacuum:.2f} A: sigma = {_sigma(ref.sigma)}")
         add(f"{s1}x{s2}: sigma = {_sigma(sp.sigma)}   ({sp.per_atom:.2f} meV per surface atom)")
         add(f"supercell - 1x1: {result.super_delta:+.3f} meV/A^2   tolerance {tol:g}")
         ideal_super = ideal_slab(config, oriented, sp)
@@ -461,8 +490,11 @@ def text(config, result, plots=None):
     if config.surface.bulk_reference == "primitive":
         add("  note: eps_bulk from the primitive cell with your grid (bulk_reference primitive): "
             "its k-point error does not cancel with the slabs'; the drift per layer is above")
-    add(f"tolerance: {tol:g} meV/A^2 on sigma (layers and vacuum: every slab from N* on within it of sigma(last));  "
-        f"max_extra = {config.max_extra}")
+    add(f"tolerance: {tol:g} meV/A^2 on sigma (layers: every slab from N* on within it of "
+        f"sigma(N_max) and sigma_fit; vacuum: within it of sigma(N*, V0) and sigma_fit);  "
+        f"max_extra = {config.max_extra} extra layer sweeps (each {EXTRA_LAYER_STEPS} steps "
+        f"thicker, in a taller cell); starting_vacuum {config.starting_vacuum:g} A, "
+        f"vacuum_step {config.vacuum_step:g} A")
     add("pw.x thresholds: " + "; ".join(
         f"{group}: " + ", ".join(f"{k} = {v:g}" for k, v in values.items())
         for group, values in config.thresholds.items()))

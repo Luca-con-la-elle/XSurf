@@ -7,13 +7,13 @@ bulk converged with XBulk and the Miller indices of a surface it
    and checks the result against the bulk;
 2. computes the bulk reference energy of the surface energy: by default the bulk in the slab's
    own cell, or, to save time, in the primitive cell (`surface.bulk_reference`);
-3. converges the **number of layers**, then the **vacuum**, every point a relax with all atoms
-   free, on the surface energy σ;
-4. checks again the layers at the chosen vacuum;
-5. optionally relaxes the converged slab in an N×M **supercell**, with the outer layers
+3. converges the **number of layers** with every slab in ONE cell (the thickest slab plus
+   your vacuum: the same FFT grid for all), then shrinks the **vacuum** of the chosen slab
+   until σ moves; every point a relax with all atoms free, on the surface energy σ;
+4. optionally relaxes the converged slab in an N×M **supercell**, with the outer layers
    rattled, to see whether the surface reconstructs (detection only: the convergence of a
    reconstructed surface is a separate study);
-6. writes σ (direct, Boettger, fit), the relaxed structure ready for pw.x and its
+5. writes σ (direct, Boettger, fit), the relaxed structure ready for pw.x and its
    relaxation plane by plane, in one file.
 
 **What XSurf does not do**: it does not check your input (as XBulk). It only checks that
@@ -58,7 +58,7 @@ cp input_short.yaml Au_111.yaml        # the same entries, one-line comments
 | `pseudo_dir`, `pseudos`, `dual`, `spin`, `starting_magnetization` | as in XBulk; magnetization: **in doubt, start magnetic** (every value 0 means that a magnetic state can never appear; the results file tells you when the moment vanished) |
 | `ecutwfc`, `kpoints` | the values converged on the bulk (the grid of the primitive cell) |
 | `surface` | `miller` on the conventional cell (`[1,1,1]`, hexagonal also `[0,0,0,1]`); `termination`; `supercell` (`[2,2]` to look for reconstructions); `rattle`, `rattle_layers`; `bulk_reference` (`oriented`, or `primitive` to save time on difficult faces) |
-| `convergence` | the layer and vacuum sweeps (start, step, nstep), `sigma_meV_A2` (default 3), `max_extra` |
+| `convergence` | the layer sweep (start, step, nstep), `starting_vacuum` (Å, the vacuum of the thickest slab), `vacuum_step` (default 1 Å), `sigma_meV_A2` (default 3), `max_extra` (default 3 extra layer sweeps) |
 | `thresholds`, `qe` | pw.x settings, already at XSurf's defaults |
 | `outdir`, `cluster` | as in XBulk (`$XSURF_NAME` in the job script) |
 
@@ -95,15 +95,21 @@ Choose `termination` here when there is more than one (compounds, hcp(10-10), ..
 - σ itself is converged, in meV/Å², with the tolerance `sigma_meV_A2` (default 3 meV/Å², ≈ 7 %
   of σ of Au: few layers on purpose; σ oscillates with the number of layers, so a tolerance
   below ~1 meV/Å² may never converge: docs/surface_energy.md, section 6).
-- **Layers and vacuum**, one rule (as XBulk): a point is converged when at least 3 later points
-  have been computed and the point and every later one are within the tolerance of the last,
-  most converged one (|σ − σ(last)|, on the direct σ of each slab). The fit
-  (Fiorentini–Methfessel) through the converged slabs N*..last is reported next to σ(N*), with
-  their difference: few slabs after N* make it noisy, and that is for you to judge.
-- Layers first, at the vacuum in the middle of the vacuum sweep; then the vacuum at the chosen
-  number of layers, each relax starting from the relaxed slab; then the most converged number
-  of layers is computed at the chosen vacuum: if it disagrees, the layers are swept again
-  there (and the vacuum after them).
+- **Layers** (design of 2026-12-18): every slab of the sweep is in the same cell, of height
+  thickness(N_max) + `starting_vacuum` (the thin slabs have more vacuum): one FFT grid for all,
+  so its discretization error cancels in the differences of σ. Two references: σ(N_max) and
+  σ_fit, the Fiorentini–Methfessel fit through the **thickest 2/3** of the slabs (at least 4:
+  the thin slabs, not yet asymptotic because of quantum size effects, stay out of it). N* = the
+  first N with at least 3 thicker slabs such that **every** slab from N on is within the
+  tolerance of both. No N*: the sweep again from `start` to N_max + 3 steps, in the taller cell
+  of the new N_max, every slab recomputed (each relax from the relaxed slab with the same N:
+  short), at most `max_extra` times; then FAILED. Give a range wide enough for the asymptotic
+  regime.
+- **Vacuum**: at N*, the cell is shrunk by `vacuum_step` at a time (4 vacua per job array, also
+  below `starting_vacuum`), each relax from the relaxed N*; a vacuum passes if σ is within the
+  tolerance of σ(N*) in the cell of the sweep and of σ_fit. The first that fails ends the
+  descent: V* is the one before it. If none fails down to the smallest vacuum > 0, that one is
+  taken, with a NOTE in the results.
 - The bulk reference: see below.
 - With a supercell, the 1x1 grid is rounded so that the supercell samples exactly the same
   k-points: without a reconstruction it gives the same σ. A lower σ (by more than the
@@ -193,7 +199,7 @@ Automatic restart: **not possible on leonardo**, where `crontab` and `scrontab` 
 
 A calculation that fails stops the run (`FAILED ...` in the log): look at its `.pwo` and
 `slurm-<job>_<task>.out`, fix what is needed, then `XSurf run` again (good calculations kept,
-each calculation submitted from scratch at most 1 + `max_extra` times). A relax stopped more
+each calculation submitted from scratch at most 11 times). A relax stopped more
 than `max_restarts` times also stops the run; `XSurf run` again goes on restarting it from
 where it is (give more `--time`, or a larger `max_restarts`).
 
@@ -212,11 +218,11 @@ output, the line of `slurm-<job>_<task>.out` that says why (time limit, memory, 
     surface is magnetic and the bulk is not;
   - the slab: cell, stacking, termination, layer, symmetry of the faces;
   - σ at the converged slab in meV/Å², J/m² and meV per surface atom; the fit
-    (Fiorentini–Methfessel) through the converged slabs compared with it, and its slope
-    against ε_bulk with the drift of σ per layer that it means (the bulk reference above);
-  - the layer sweep: σ, Boettger's σ, the fit from N to the last slab and `dev`, the largest
-    distance of the slabs from N on to σ(last) or to that fit (the rule), the relaxation energy (relaxes from the ideal slab), Δd12
-    and Δd23 per number of layers; the vacuum sweep; the recheck;
+    (Fiorentini–Methfessel) through the thickest slabs of the last sweep compared with it, and
+    its slope against ε_bulk with the drift of σ per layer that it means (the bulk reference above);
+  - the last layer sweep (one cell): per slab its vacuum, σ, σ − σ(N_max), σ − σ_fit, whether
+    it is in the fit (`x`), Boettger's σ, the relaxation energy (relaxes from the ideal slab),
+    Δd12 and Δd23; the vacuum descent: per vacuum σ, σ − σ(V0), σ − σ_fit, where it was LOST;
   - the final relaxed slab as `CELL_PARAMETERS angstrom` and `ATOMIC_POSITIONS angstrom`, and
     its relaxation plane by plane (displacement from the bulk position, Δd_ij %, rumpling,
     lateral displacement, top/bottom asymmetry);
@@ -227,8 +233,8 @@ output, the line of `slurm-<job>_<task>.out` that says why (time limit, memory, 
     submission → last end, queue included), *running* (at least one pw.x run active: parallel
     runs counted once) and *compute* (sum of the pw.x runs, × the resources of your job script).
 - **the plots**: `<run_dir>/<prefix>/plots/<prefix>_<phase>_<what>.pdf`: `sigma_vs_N` and
-  `sigma_vs_vacuum` (σ of every relaxed slab, the chosen point, the band σ(last) ± tolerance;
-  also the sweeps done again after a lost recheck), `d_vs_N` and
+  `sigma_vs_vacuum` (σ of every relaxed slab, the chosen point, the bands of the two references
+  of the rule ± tolerance; one set per layer sweep), `d_vs_N` and
   `d_vs_vacuum` (every distance d 1-2, d 2-3, ... from the surface to the middle, in Å,
   with the bulk distance dashed in gold; not made when the slabs have a single plane), `E_vs_Natoms` (E_slab against the atoms and the
   Fiorentini–Methfessel line, σ and ε in the legend). σ in J/m². The style of the notebook
@@ -249,18 +255,19 @@ The run folder `<run_dir>/<prefix>/`:
 job.sh
 <prefix>.yaml                    the input as used (copied by XSurf run; read by XSurf plot)
 0_bulk/                          the bulk reference (scf): oriented or primitive cell
-1_layers/  2_vacuum/             the two sweeps
-3_check_p1/  3_vacuum_p1/ ...    the recheck (and the sweeps done again, if needed)
-4_super/                         the supercell (and the 1x1 at its N, if not N*)
+1_layers_p1/ 1_layers_p2/ ...    the layer sweeps (p2, p3, ...: the extra ones, taller cells)
+2_vacuum/                        the vacuum descent
+3_super/                         the supercell (and the 1x1 at its N, if not N*)
 <phase>/<name>/<name>.pwi, .pwo  one folder per calculation
 plots/                           the plots (XSurf plot)
 <prefix>_results.txt
 <prefix>.log                     the log of this run
 ```
 
-A slab is computed once: a later phase that needs it (e.g. the vacuum sweep at the layer sweep's
-vacuum) uses the one already there. Names: `Au_111_t0_N_7_vac_12_1x1_k_16_16_1_relax` (prefix,
-surface, termination, layers, vacuum, supercell, grid). Use a new `prefix` for a new run.
+A slab is computed once: a later phase that needs it (e.g. the largest vacuum of the descent,
+the slab N* of the layer sweep) uses the one already there. Names:
+`Au_111_t0_N_7_c_26.1335_1x1_k_16_16_1_relax` (prefix, surface, termination, layers, height c
+of the cell, supercell, grid). Use a new `prefix` for a new run.
 pw.x's own files are in `<outdir>/<prefix>/<phase>/<name>/`, never removed by XSurf.
 
 ## 6. Limits

@@ -3,12 +3,12 @@
 Same rules as XBulk (decision of 2026-12-12, kept for XSurf on 2026-12-14): XSurf
 does NOT check the input. load_config only checks that everything NEEDED is there
 (the required entries, a pseudopotential file for every element, the Miller
-indices, the two sweeps) and that the user's bulk k-point grid respects the
+indices, the layer sweep, the starting vacuum) and that the user's bulk k-point grid respects the
 symmetry of the lattice (kpoints.check_grid). Everything else is read as it is.
 
 The constants and helpers marked "as XBulk" are copied from XBulk's config.py;
-what is new is the "surface" section, the two sweeps (layers, vacuum) and the
-tolerance on the surface energy.
+what is new is the "surface" section, the layer sweep, the vacuum (starting_vacuum,
+vacuum_step) and the tolerance on the surface energy.
 
 Who uses this module:
 - load_config: the commands of cli.py and every beat of the daemon (daemon.beat)
@@ -82,7 +82,11 @@ MAX_SECONDS_FRACTION = 0.9
 
 # Defaults of the optional entries (written also in input_template.yaml).
 DEFAULT_SIGMA_TOL = 3.0        # meV/A^2 on sigma (user, 2026-12-15: few layers; docs/surface_energy.md 6)
-DEFAULT_MAX_EXTRA = 10         # points that may be added to a sweep, as XBulk
+# Extra layer sweeps, each in a taller cell (workflow.Replay.walk, user 2026-12-18:
+# the name of XBulk's entry, a new meaning: a sweep that finds no N* is done again
+# from N_min with 3 more steps on top, every slab recomputed in the new cell).
+DEFAULT_MAX_EXTRA = 3
+DEFAULT_VACUUM_STEP = 1.0      # Angstrom, the step of the vacuum descent (user, 2026-12-18)
 DEFAULT_RATTLE = 0.05          # Angstrom, largest random displacement in the supercell
 DEFAULT_RATTLE_LAYERS = 2      # outer layers per face that are rattled (at most N // 2)
 
@@ -138,9 +142,9 @@ class Surface:
 
 @dataclass(frozen=True)
 class Sweep:
-    """A convergence sweep: value(i) = start + i * step, nstep + 1 points at
-    the start, then one more at a time (same step) while none is converged.
-    The layers are integers, the vacuum is in Angstrom."""
+    """The layer sweep: value(i) = start + i * step, nstep + 1 slabs in the first
+    sweep; an extra sweep (workflow.Replay.layer_sweep) goes 3 steps further,
+    value(i) with i > nstep."""
     start: float
     step: float
     nstep: int
@@ -153,14 +157,6 @@ class Sweep:
     def values(self):
         """The nstep + 1 points of the initial sweep."""
         return [self.value(i) for i in range(self.nstep + 1)]
-
-    @property
-    def middle(self):
-        """The point in the middle of the initial sweep, value(nstep // 2): the
-        vacuum of the layer sweep (user, 2026-12-14: V_ref = middle of the range;
-        a point of the vacuum sweep, so its relax is computed once). Used by
-        workflow.Replay.walk and cli.cmd_show."""
-        return self.value(self.nstep // 2)
 
 
 @dataclass(frozen=True)
@@ -177,9 +173,11 @@ class Config:
     kpoints: tuple                 # (n1, n2, n3) of the bulk primitive cell (XBulk) -> slab.kpoint_grids
     surface: Surface
     layers: Sweep                  # number of layers (slab.py: a layer = a stoichiometric block)
-    vacuum: Sweep                  # Angstrom
-    sigma_tol: float               # meV/A^2: tolerance on sigma (direct and fit, convergence.py)
-    max_extra: int                 # points that may be added to a sweep
+    starting_vacuum: float         # Angstrom: the gap of the THICKEST slab of a layer sweep;
+                                   # every slab of the sweep is in that cell (workflow.Replay.layer_sweep)
+    vacuum_step: float             # Angstrom: step of the vacuum descent at N* (workflow.Replay.vacuum_descent)
+    sigma_tol: float               # meV/A^2: tolerance on sigma (convergence.py)
+    max_extra: int                 # extra layer sweeps, each in a taller cell
     thresholds: dict               # {"scf": {...}, "relax": {...}}, see THRESHOLDS
     qe: dict                       # {namelist: {key: value}}: free pw.x settings
     cluster: str                   # the job script, as written by the user
@@ -317,8 +315,7 @@ def _surface(data):
 
 
 def _sweep(data, where, kind):
-    """A sweep section {start, step, nstep} -> Sweep; kind is int (layers) or
-    float (vacuum, Angstrom)."""
+    """The layer sweep section {start, step, nstep} -> Sweep (kind int)."""
     data = _given(data)
     _need(data, ("start", "step", "nstep"), where)
     return Sweep(kind(data["start"]), kind(data["step"]), int(data["nstep"]))
@@ -344,13 +341,13 @@ def load_config(path, check_pseudos=True):
     outputs, so it works on any machine, without the UPF files (user, 2026-12-17).
 
     Checks only that the needed entries are there (REQUIRED, surface.miller,
-    the two sweeps, a pseudopotential file per element, a known spin) and that
+    the layer sweep and the starting vacuum, a pseudopotential file per element, a known spin) and that
     the bulk k-point grid respects the lattice symmetry. Relative folders start
     from the folder of the YAML. Optional entries get their default: prefix
     (file name), starting_magnetization ({}), surface.termination (0),
     supercell ([1, 1]), rattle, rattle_layers, bulk_reference (oriented),
-    sigma_meV_A2 (3), max_extra,
-    max_restarts (20), thresholds (THRESHOLDS), qe ({}), run_dir (the
+    sigma_meV_A2 (3), vacuum_step (1 A), max_extra (3),
+    max_restarts (10), thresholds (THRESHOLDS), qe ({}), run_dir (the
     YAML's folder). Used by cli.py and daemon.beat.
     """
     path = Path(path).resolve()
@@ -373,7 +370,7 @@ def load_config(path, check_pseudos=True):
         raise ConfigError(f"spin: choose one of {', '.join(SPIN)}")
 
     conv = _given(data["convergence"])
-    _need(conv, ("layers", "vacuum"), "convergence")
+    _need(conv, ("layers", "starting_vacuum"), "convergence")
 
     # thresholds: the user's values over THRESHOLDS, group by group
     user = _given(data.get("thresholds"))
@@ -394,7 +391,8 @@ def load_config(path, check_pseudos=True):
         kpoints=tuple(int(n) for n in data["kpoints"]),
         surface=_surface(data["surface"]),
         layers=_sweep(conv["layers"], "convergence.layers", int),
-        vacuum=_sweep(conv["vacuum"], "convergence.vacuum", float),
+        starting_vacuum=float(conv["starting_vacuum"]),
+        vacuum_step=float(conv.get("vacuum_step", DEFAULT_VACUUM_STEP)),
         sigma_tol=float(conv.get("sigma_meV_A2", DEFAULT_SIGMA_TOL)),
         max_extra=int(conv.get("max_extra", DEFAULT_MAX_EXTRA)),
         thresholds=thresholds,

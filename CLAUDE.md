@@ -75,6 +75,14 @@ its modules copied and adapted (do not import from XBulk, do not change XBulk fr
   replay, `Replay(dry=True)`), the cost in the results file (`output.cost_lines`), `max_restarts`
   default 10 (electron_maxstep / nstep keep pw.x's meaning, per job: user), as XBulk.
   Awaiting the user's commit.
+- 2026-12-18: NEW sweep design (user; PLAN.md section 2): every slab of a layer sweep in ONE cell
+  (thickest slab + `starting_vacuum`), N* against σ(N_max) AND σ_fit (fit through the thickest
+  2/3, ≥ 4: `convergence.fit_window`, `converged_layers`); no N* → the sweep again 3 steps
+  thicker in a taller cell (`max_extra` = extra sweeps, default 3; phases `1_layers_p<k>`);
+  vacuum descent at N* by `vacuum_step` (default 1 Å, 4 per job array, `2_vacuum`) against
+  σ(N*, V0) and σ_fit, V* = last before the first failure; recheck removed; supercell is now
+  `3_super`; slabs named by the cell height `c_<c>`; resubmissions capped by
+  `workflow.MAX_SUBMISSIONS` = 11. 344 tests, awaiting the user's commit.
 - Jobs: 1 GPU, 8 CPUs, `pw.x -nk 1`, 2 hours (the user's practice): restarts do the rest.
 - The global log is ~/.xsurf/xsurf.log ($XSURF_HOME in the tests); job script variable $XSURF_NAME.
 

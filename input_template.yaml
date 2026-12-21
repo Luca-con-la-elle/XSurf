@@ -382,16 +382,20 @@ surface:
 # =============================================================================
 # convergence                                                REQUIRED
 # =============================================================================
-# The two sweeps: XSurf computes all the points of a sweep at once (a job
-# array), each one a relax.
+# The layer sweep and the vacuum descent (user's design of 2026-12-18), every
+# point a relax; the slabs of one group are computed at once (a job array).
 #   layers:   number of layers: start, start + step, ..., start + nstep * step.
 #             REQUIRED: start, step, nstep (integers). start may be 1 or 2
-#             (AAA or ABAB stackings), but sigma of very thin slabs is far
-#             from converged: 3 is a good start for metals.
-#   vacuum:   Angstrom, same form (start and step may be decimals). The layer
-#             sweep is done at the vacuum in the MIDDLE of this sweep
-#             (start + (nstep // 2) * step: 12 A with the values below), which is
-#             also a point of the vacuum sweep (computed once).
+#             (AAA or ABAB stackings): the thin slabs are only candidates, the
+#             fit leaves them out (below). Give at least 6 slabs (nstep >= 5).
+#   starting_vacuum:  REQUIRED, Angstrom. The vacuum of the THICKEST slab of
+#             the sweep: every slab of the sweep is in that same cell, of height
+#             c = thickness(N_max) + starting_vacuum (the thinner slabs have more
+#             vacuum). One cell = one FFT grid for all of them, so its
+#             discretization error cancels in the differences of sigma. Give a
+#             vacuum that is surely enough (e.g. 12-15 A for a metal): the descent
+#             below finds the smallest one.
+#   vacuum_step:  OPTIONAL, default 1.0 A: the step of the vacuum descent.
 #   sigma_meV_A2:  OPTIONAL, default 3.0. The tolerance on the surface energy
 #             sigma itself, in meV/A^2 (1 meV/A^2 = 16 mJ/m^2): the same precision
 #             for every face. 3 meV/A^2 is ~7 % of sigma(Au): few layers, on
@@ -399,39 +403,35 @@ surface:
 #             2026-12-15). sigma oscillates with the number of layers (quantum size
 #             effects, ~1 meV/A^2 in Au(111) up to 18 layers), so below ~1 the
 #             layers may never converge: docs/surface_energy.md, section 6.
-#             On the old Au(111) data: 3 -> 3 layers, 2 -> 3, 1 -> 9, 0.5 -> 12.
-#   max_extra: OPTIONAL, default 10: points that may be added to EACH sweep
-#             (then the run stops: widen the sweep or relax the tolerance). It
-#             also bounds how many times a calculation is submitted from scratch
-#             (1 + max_extra, restarts excluded).
+#   max_extra: OPTIONAL, default 3: extra layer sweeps (below); then the run
+#             stops: widen the sweep or relax the tolerance.
 #
 # The sigma of a slab (docs/surface_energy.md):
 #     sigma = (E_slab - N_atoms eps_bulk) / (2 A)
 # E_slab the relaxed energy, eps_bulk the energy per atom of the bulk reference,
 # A the area of the surface cell, 2 faces.
-# The LAYERS and the VACUUM, one rule (as XBulk; user, 2026-12-17): a point is
-# converged when at least 3 later points have been computed and the point and
-# ALL later ones are within the tolerance of the last, most converged one:
-# |sigma_j - sigma_last| < tolerance, on the direct sigma (the formula).
-# The fit E = N_atoms eps + 2 A sigma (Fiorentini-Methfessel) through the
-# converged slabs N*..last is only reported, with its difference from sigma(N*):
-# with few slabs after N* it is noisy, the user's to judge.
-# The first converged point is chosen (N*, V*); otherwise one point is added with
-# the same step, at most max_extra.
-# The recheck (step 3): the largest number of layers computed, at V*, against
-# N* at V*: if they differ by more than the tolerance, the layer sweep is done
-# again at V* (from N*), then the vacuum sweep at the new N* (at most 3 passes).
+# LAYERS: two references, sigma(N_max) (the thickest slab) and sigma_fit, the
+# fit E = N_atoms eps + 2 A sigma (Fiorentini-Methfessel) through the THICKEST
+# 2/3 of the slabs (at least 4): the thin slabs, not yet in the asymptotic regime
+# (quantum size effects), stay out of it. N* = the first N with at least 3
+# thicker slabs after it such that EVERY slab from N on is within the tolerance
+# of both references. No N*: the sweep is done again from start up to N_max + 3
+# steps, in the taller cell of the new N_max (every slab again, each relax from
+# the relaxed slab with the same N), at most max_extra times.
+# VACUUM: at N*, the cell is shrunk by vacuum_step at a time (4 vacua per group,
+# even below starting_vacuum, never to 0), each relax from the relaxed N*; a
+# vacuum passes if sigma is within the tolerance of sigma(N*) in the cell of the
+# sweep AND of sigma_fit. The descent stops at the first vacuum that fails: V* is
+# the one before it (if none fails, the smallest vacuum > 0, with a note).
 convergence:
   layers:
     start: 3
     step: 1
     nstep: 6                     # nstep + 1 slabs: 3 ... 9 layers
-  vacuum:
-    start: 8.0                   # Angstrom
-    step: 2.0
-    nstep: 4                     # 8 ... 16 A; layer sweep at 12 A
+  starting_vacuum: 12.0          # Angstrom, the vacuum of the 9-layer slab
+  vacuum_step: 1.0
   sigma_meV_A2: 3.0
-  max_extra: 10
+  max_extra: 3
 
 
 # =============================================================================

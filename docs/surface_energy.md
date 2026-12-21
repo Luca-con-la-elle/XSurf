@@ -108,14 +108,34 @@ weighs on σ (small for Au(111), larger for open faces). An unrelaxed σ is not 
 
 ## 6. Convergence in N and in vacuum
 
-- **The rule, for the layers and the vacuum** (user, 2026-12-17; `convergence.converged_index`, as
-  XBulk): a point is converged when at least 3 later points have been computed and the point and
-  all the later ones are within the tolerance of the last, most converged one,
-  |σ(j) − σ(last)| < tol for every j ≥ N, on the direct σ (the formula). The first converged point
-  is chosen; points are added with the same step, at most `max_extra`. The fit of section 4
-  through the converged slabs N*..last is only reported, with its difference from σ(N*). The
-  bullet below is the rule of 2026-12-16 (history: why the fit through every slab was rejected).
-  On the old Au(111) data with this rule: 3 → N* = 3, 2 → 3, 1 → 9 (last 12).
+- **The rules of 2026-12-18** (user; `convergence.py`, `workflow.Replay.layer_sweep` and
+  `vacuum_descent`). **One cell for the layer sweep**: c = thickness(N_max) + `starting_vacuum`,
+  every N in it. The plane waves of the density form a grid in real space (the FFT grid) whose
+  number of points along z is fixed by c and ecutrho; with c = thickness + vacuum each N had its
+  own grid, and the error of the discretization (small, but not the same for every N) entered
+  the differences σ(N) − σ(N'). In one cell it is the same for every slab, so it cancels.
+  **Layers**: two references, σ(N_max) and σ_fit, the fit of section 4 through the thickest
+  `fit_window(n)` = max(ceil(2n/3), 4) slabs (at most n). N* = the first N with at least 3
+  thicker slabs such that, for every j ≥ N,
+
+      |σ(j) − σ(N_max)| < tol   and   |σ(j) − σ_fit| < tol.
+
+  The window starts from the thickest slab, not from the candidate N: one fit for the whole
+  sweep, the thin slabs (quantum size effects, not asymptotic) left out of it (the bullet below
+  shows how they bias the intercept). σ_fit also checks the bulk reference: a drift of σ(N)
+  (slope ≠ ε_bulk) moves the thin slabs away from it. No N*: the sweep again from N_min to
+  N_max + 3 steps, in the taller cell of the new N_max (every slab again, each relax from the
+  relaxed slab with the same N), at most `max_extra` times.
+  **Vacuum**: at N*, V0 = its vacuum in the sweep's cell; the cell is shrunk by `vacuum_step`
+  (also below `starting_vacuum`, never to 0); a vacuum passes if |σ(V) − σ(N*, V0)| < tol and
+  |σ(V) − σ_fit| < tol; the first that fails ends the descent and V* is the one before it (none
+  fails: the smallest vacuum > 0, a note in the results). The descent changes c, so the FFT grid
+  changes again there: that error is part of what the comparison with σ(N*, V0) measures.
+  On the old Au(111) data (below; not in one cell, so a test of the rule only), sweeps 3..7,
+  3..10, 3..13, 3..16: 3 meV/Å² → N* = 4 in the first sweep (σ(3) = 46.7 is 3.05 from the fit
+  through 4..7, 43.7), 2 → 3 in the second, 1 → none up to 13 layers, 7 with the slabs up to 16.
+- **(2026-12-17 to 2026-12-18) one rule for layers and vacuum** (`convergence.converged_index`,
+  removed): every point from N on within tol of σ(last), ≥ 3 after it; the fit only reported.
 - Tolerance on σ itself, `sigma_meV_A2` in meV/Å² (user, 2026-12-15). It replaced the tolerance
   per surface atom of 2026-12-14 (σ·A/n_layer in meV/atom): that one means tol_σ = tol × n_layer/A,
   i.e. a stricter tolerance on σ for open faces (for Au, 1 meV/atom is 0.139 meV/Å² on (111),
@@ -156,10 +176,9 @@ weighs on σ (small for Au(111), larger for open faces). An unrelaxed σ is not 
   The fit is steadier: σ_fit = 45.13 / 45.72 / 46.02 meV/Å² from N ≥ 6 / 9 / 12, slope − ε_bulk =
   +0.54 / −0.06 / −0.32 meV/atom. Boettger's ε(N) − ε_bulk oscillates by ±30 meV/atom at small N
   and ±3-6 at N = 13-18 (the noise of section 3).
-- Layers first, from N = 1 if the user asks (AAA or ABAB stackings), at the vacuum in the middle of
-  the initial vacuum sweep (V_ref, user 2026-12-14); then the vacuum at N*, every relax
-  starting from the relaxed slab at (N*, V_ref), recentred in the new cell; then the recheck
-  (N_max, V*) against (N*, V*) (PLAN.md, section 3).
+- Layers from N = 1 if the user asks (AAA or ABAB stackings); the vacuum of the old design
+  (V_ref = middle of a vacuum sweep, then a recheck (N_max, V*) against (N*, V*)) was replaced on
+  2026-12-18 by the one cell and the descent above.
 
 ## 7. Units
 

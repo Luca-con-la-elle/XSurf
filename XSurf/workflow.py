@@ -8,41 +8,50 @@ goes on; a group with calculations still missing submits them (one job array
 per phase folder, slurm.submit) and the walk stops there until the next beat.
 The same files always give the same walk.
 
-The sequence (PLAN.md, section 2):
+The sequence (PLAN.md, section 2; the user's design of 2026-12-18):
   0. scf of the bulk reference: eps_bulk per atom                         0_bulk
      surface.bulk_reference "oriented" (default): the oriented bulk
      (slab.oriented_bulk) with the slab's in-plane k-points; "primitive": the
      primitive cell of "structure" with the user's grid (config.BULK_REFERENCES)
-  1. layer sweep: a relax per number of layers, at V_ref = the middle
-     of the vacuum sweep (config.Sweep.middle)                              1_layers
-  2. vacuum sweep at the chosen N*, each relax from the relaxed (N*, V_ref)  2_vacuum
-     (each sweep: the surface energy sigma in meV/A^2 within sigma_meV_A2;
-     the layers: every slab from N* on within the tolerance of sigma(last)
-     (convergence.converged_index; the fit through N*..last only reported);
-     the vacuum: convergence.converged_index;
-     a point added with the same step while none is converged, at most max_extra)
-  3. recheck: (N_max, V*) against (N*, V*); lost -> the layer sweep again at
-     V* from N*, then the vacuum sweep at the new N*                         3_check_p<n>,
-                                                                             3_vacuum_p<n>
-  4. supercell (only if surface.supercell is not [1, 1]), DETECTION only
-     (2026-12-16): N4 = the first N >= N* whose faces are images through an
+  1. layer sweep in ONE cell: height c = thickness of the thickest slab N_max
+     + starting_vacuum; every N from N_min to N_max relaxed in that same cell
+     (the same FFT grid for all: its discretization error cancels in the
+     differences of sigma). sigma_fit = Fiorentini-Methfessel through the
+     thickest 2/3 of the slabs; N* by convergence.converged_layers (every slab
+     from N* on within the tolerance of sigma(N_max) and of sigma_fit, >= 3
+     after N*). No N*: the sweep again, from N_min to N_max + 3 steps, in the
+     taller cell of the new N_max (every slab recomputed, each relax from the
+     relaxed slab with the same N of the previous sweep); at most max_extra
+     extra sweeps                                                      1_layers_p<k>
+  2. vacuum descent at N*: the cell shrunk by vacuum_step at a time from the
+     vacuum of N* in the sweep's cell (V0, that slab reused), 4 vacua per
+     batch, each relax from the relaxed (N*, V0); a point passes if within the
+     tolerance of sigma(N*, V0) and of sigma_fit (convergence.first_failure);
+     V* = the last vacuum before the first failure (the smallest vacuum > 0
+     if none fails, with a note)                                        2_vacuum
+  3. supercell (only if surface.supercell is not [1, 1]), DETECTION only
+     (2026-12-16): N3 = the first N >= N* whose faces are images through an
      involution (slab.symmetric_layers: the rattle then studies ONE face);
-     (N4, V*) in the s1 x s2 cell from the relaxed 1x1 (N4, V*), outer layers
+     (N3, V*) in the s1 x s2 cell from the relaxed 1x1 (N3, V*), outer layers
      rattled (slab.rattle), relaxed; RECONSTRUCTION if its sigma is lower than
      the 1x1's by more than the tolerance. Its convergence in layers and
-     vacuum is not checked: a separate study, later                         4_super
+     vacuum is not checked: a separate study, later                         3_super
   -> Result, written by output.write in <run folder>/<prefix>_results.txt; DONE
+The recheck of the old step 3 ((N_max, V*) against (N*, V*)) was removed by the
+user on 2026-12-18: the descent already compares every vacuum with the largest one
+and with the fit.
 
-Which calculation is which: a slab is identified by (layers, vacuum,
-supercell); the first phase that asks for it computes it, and a later phase
-that needs the same slab reuses it (Replay.calc): e.g. the point V_ref of the
-vacuum sweep is the point N* of the layer sweep. Where a relax starts
-(Replay.start): from the relaxed 1x1 slab with the same layers (the one at the
-same vacuum if computed, otherwise the first computed), recentred with the new
-vacuum (the user's choice, 2026-12-14: shorter relaxes); without one, from the
-ideal slab (slab.build_slab). A supercell starts from that 1x1 slab repeated
-and rattled. Deterministic: the walk always meets the calculations in the same
-order, so the replay writes the same inputs.
+Which calculation is which: a slab is identified by (layers, height of the
+cell, supercell); the first phase that asks for it computes it, and a later
+phase that needs the same slab reuses it (Replay.calc): e.g. the point V0 of
+the vacuum descent is the point N* of the last layer sweep. Where a relax
+starts (Replay.start): from a given relaxed slab (the vacuum descent: the
+relaxed (N*, V0)), else from the relaxed 1x1 slab with the same layers and
+height if computed, else the LAST computed one with the same layers (an extra
+sweep: the previous sweep's), placed in the new cell (place); without one,
+from the ideal slab (slab.build_slab) in the cell. A supercell starts from that
+1x1 slab repeated and rattled. Deterministic: the walk always meets the
+calculations in the same order, so the replay writes the same inputs.
 
 Restarts (the user's true_restart.sh, 2026-12-15: short jobs wait little in the
 queue): a calculation that pw.x stopped at max_seconds ("Maximum CPU time
@@ -54,7 +63,7 @@ part 1). The log says "SUBMIT <job>_<task> restart <k>": at most
 config.Config.max_restarts restarts per start of the run (log.Log.restarts);
 then the run stops, and a new "XSurf run" (e.g. with more time in the job
 script) goes on restarting the same calculation from where it is. Restarts do not
-count in the 1 + max_extra submissions from scratch. Both kinds are restarted:
+count in the MAX_SUBMISSIONS submissions from scratch. Both kinds are restarted:
 the relaxes and the scf of the oriented bulk (user, 2026-12-15: e.g. the
 9x22x74 grid without symmetry of Au(211)); pw.x restarts an scf from its charge
 density and wavefunctions in outdir.
@@ -77,7 +86,7 @@ from dataclasses import dataclass, replace
 import numpy as np
 
 from . import output, plots, slurm
-from .convergence import converged_index, next_step
+from .convergence import converged_layers, first_failure, fit_window, next_sweep
 from .parser import read_output
 from .qe_input import calculation_name, pw_input
 from .slab import (build_slab, kpoint_grids, orient, oriented_bulk, rattle, repeat,
@@ -85,22 +94,43 @@ from .slab import (build_slab, kpoint_grids, orient, oriented_bulk, rattle, repe
 from .structure import build_atoms
 from .surface import fit, per_surface_atom, surface_energy
 
-# Most passes of the recheck (step 3) before the run stops.
-MAX_PASSES = 3
+# Most submissions from scratch of one calculation (a failed calculation is
+# submitted again by a new "XSurf run"; restarts after max_seconds do not count).
+# 11 = the old 1 + max_extra with max_extra 10 (max_extra now counts the extra
+# layer sweeps, user 2026-12-18).
+MAX_SUBMISSIONS = 11
+
+# Steps of the layer sweep added on top of N_max by an extra sweep (user,
+# 2026-12-18): 3, so that a candidate N that had too few thicker slabs gets its
+# 3 (convergence.MIN_AFTER). Defined in output.py, which writes it in the results
+# file (output cannot import workflow: workflow imports output).
+EXTRA_STEPS = output.EXTRA_LAYER_STEPS
+
+# Vacua of the descent submitted together (user, 2026-12-18): one at a time
+# would cost one wait in the queue per step.
+VACUUM_BATCH = 4
+
+# Height of the cell when the thickness of an ideal slab is measured
+# (Replay.ideal_thickness): any vacuum > 0 does (build_slab needs one).
+PROBE_VACUUM = 10.0
 
 
 @dataclass(frozen=True)
 class Record:
     """A complete group of slabs, for the plots (plots.write).
-    kind: "layers_sigma" or "vacuum_sigma" (a sweep: points, chosen index or
-    None while it extends, tolerance meV/A^2), or "layers_fit" (the converged
-    slabs and surface.fit through them)."""
+    kind: "layers_sigma" (a layer sweep), "vacuum_sigma" (the vacuum descent),
+    or "layers_fit" (the slabs of the fit window and surface.fit through them).
+    chosen: index of N* / V* (None while a layer sweep has no N*);
+    tolerance: meV/A^2; references: ((label, sigma in eV/A^2), ...), the
+    centres of the tolerance bands of the rule (sigma(N_max) or sigma(N*, V0),
+    and sigma_fit)."""
     phase: str
     kind: str
     points: tuple                  # Point, in sweep order
     chosen: int | None = None
     tolerance: float | None = None
     fit: object = None
+    references: tuple = ()
 
 
 class Wait(Exception):
@@ -116,7 +146,8 @@ class Failed(Exception):
 class Calc:
     """One calculation: phase folder, name (qe_input.calculation_name), kind
     ("scf" or "relax"), the starting atoms (ASE Atoms), the k-point grid; for a
-    slab also its layers, vacuum and supercell; nosym for the oriented bulk."""
+    slab also its layers, the height of its cell, its vacuum (height minus the
+    thickness of the starting atoms) and supercell; nosym for the oriented bulk."""
     phase: str
     name: str
     kind: str
@@ -127,13 +158,14 @@ class Calc:
     supercell: tuple = (1, 1)
     nosym: bool = False
     ideal: bool = False            # the relax starts from the ideal slab (bulk positions)
+    height: float | None = None    # Angstrom, c of the cell
 
 
 @dataclass(frozen=True)
 class Point:
     """A relaxed slab and its surface energies. Made by Replay.points."""
     layers: int
-    vacuum: float                  # Angstrom, the gap of the starting slab
+    vacuum: float                  # Angstrom, the gap of the starting slab (c - its thickness)
     supercell: tuple
     phase: str                     # where it was computed
     name: str
@@ -147,6 +179,7 @@ class Point:
                                    # only for a relax from the ideal slab, otherwise None
     magnetization: float | None = None   # absolute magnetization of the relaxed slab (Bohr
                                    # mag. per cell), None if not computed (output.magnetization_lines)
+    height: float | None = None    # Angstrom, c of the cell
 
 
 @dataclass(frozen=True)
@@ -159,41 +192,53 @@ class Result:
     grid: tuple                    # 1x1 slabs
     grid_super: tuple              # supercell slabs
     area: float                    # 1x1 surface cell, A^2
-    layer_points: tuple            # Point of the last layer sweep (at layer_vacuum)
-    layer_vacuum: float
-    vacuum_points: tuple           # Point of the last vacuum sweep (at layers)
+    layer_points: tuple            # Point of the last layer sweep (all in one cell)
+    layer_height: float            # Angstrom, c of that cell
+    sweeps: int                    # layer sweeps made (1 + extra sweeps)
+    fit: object                    # surface.SlabFit through the fit window of the last sweep
+    fit_points: int                # slabs in the fit window (the thickest ones)
+    vacuum_points: tuple           # Point of the vacuum descent, V0 first (largest vacuum)
+    vacuum_failed: int | None      # index in vacuum_points of the first vacuum that failed;
+                                   # None: none failed (V* = the smallest vacuum > 0, a note)
     layers: int                    # N*
     vacuum: float                  # V*
-    layers_max: int                # most converged N computed
-    vacuum_max: float              # most converged V computed
+    layers_max: int                # N_max of the last sweep
     final: Point                   # the 1x1 slab at (N*, V*)
-    check: Point                   # the last recheck (N_max, V*)
-    fit: object                    # surface.SlabFit through the converged layer points, or None
-    passes: int                    # passes of step 3
     super_final: Point | None      # the supercell at (super_layers, V*), or None
     super_reference: Point | None  # the 1x1 at (super_layers, V*): the comparison (final
                                    # if super_layers == N*), or None
     super_delta: float | None      # meV/A^2: sigma(supercell) - sigma(super_reference)
     reconstruction: bool           # super_delta < -tolerance
-    super_layers: int | None       # N4 = slab.symmetric_layers from N*; None without a
+    super_layers: int | None       # N3 = slab.symmetric_layers from N*; None without a
                                    # supercell, or when no slab has a face involution
     bulk_magnetization: float | None = None   # absolute magnetization of the bulk reference
                                    # (Bohr mag. per cell), None if not computed
 
 
-def recentre(atoms, vacuum):
-    """The slab with `vacuum` Angstrom between its outermost atoms and their
-    images: c = thickness + vacuum, the slab centred in c, x and y unchanged.
-    Used by Replay.start (a relaxed slab reused at another vacuum)."""
+def thickness(atoms):
+    """Height of a slab, Angstrom: from its lowest to its highest atom."""
+    z = atoms.positions[:, 2]
+    return float(z.max() - z.min())
+
+
+def place(atoms, height):
+    """The slab in a cell of height c = `height`, centred in it, x and y
+    unchanged; info["vacuum"] = c - thickness. Used by Replay.start (a relaxed
+    slab reused in another cell) and recentre."""
     out = atoms.copy()
     z = out.positions[:, 2]
-    c = float(z.max() - z.min()) + vacuum
-    out.positions[:, 2] += c / 2 - (z.max() + z.min()) / 2
+    out.positions[:, 2] += height / 2 - (z.max() + z.min()) / 2
     cell = out.cell.array.copy()
-    cell[2] = (0.0, 0.0, c)
+    cell[2] = (0.0, 0.0, height)
     out.set_cell(cell)
-    out.info.update(atoms.info, vacuum=float(vacuum))
+    out.info.update(atoms.info, vacuum=float(height - thickness(atoms)))
     return out
+
+
+def recentre(atoms, vacuum):
+    """The slab with `vacuum` Angstrom between its outermost atoms and their
+    images: c = thickness + vacuum, the slab centred in c, x and y unchanged."""
+    return place(atoms, thickness(atoms) + vacuum)
 
 
 class Replay:
@@ -213,7 +258,7 @@ class Replay:
         self.bulk_atoms = oriented_bulk(self.oriented)
         primitive = build_atoms(config.structure)
         probe = build_slab(self.oriented, surface.termination, config.layers.start,
-                           config.vacuum.middle)
+                           config.starting_vacuum)
         self.grid, self.grid_super, self.bulk_grid, self.bulk_nosym = kpoint_grids(
             primitive.cell.array, config.kpoints, probe.cell.array,
             self.bulk_atoms.cell.array, surface.supercell)
@@ -223,8 +268,9 @@ class Replay:
             # with the slabs' (config.BULK_REFERENCES)
             self.bulk_atoms, self.bulk_grid, self.bulk_nosym = primitive, config.kpoints, False
         self.area = self.oriented.area
-        self.calcs = {}            # (layers, vacuum, supercell) -> Calc, first request wins
-        self.relaxed = {}          # (layers, vacuum) -> relaxed 1x1 Atoms, in walk order
+        self.calcs = {}            # (layers, height, supercell) -> Calc, first request wins
+        self.relaxed = {}          # (layers, height) -> relaxed 1x1 Atoms, in walk order
+        self.thick = {}            # layers -> thickness of the ideal slab (ideal_thickness)
         self.eps = None            # eV per atom, set by bulk()
 
     # ----------------------------------------------------- one group of calculations
@@ -237,7 +283,7 @@ class Replay:
     def group(self, calcs):
         """The outputs (parser.PwOutput) of calcs, in order, once all are good.
         As XBulk's Replay.group (same states, same log events, at most
-        1 + max_extra submissions), with each calculation in its own phase
+        MAX_SUBMISSIONS submissions), with each calculation in its own phase
         folder: the missing ones are submitted as one job array per phase.
         A calculation stopped by max_seconds is restarted (module docstring)."""
         if self.dry:
@@ -274,9 +320,9 @@ class Replay:
                 missing.append(calc)
             elif submit is None or submit[0] < self.log.last_start(prefix):
                 times = self.log.submissions(prefix, calc.phase, calc.name)
-                if times > self.config.max_extra:
+                if times >= MAX_SUBMISSIONS:
                     raise Failed(f"{calc.phase}/{calc.name}: submitted {times} times "
-                                 f"(at most 1 + max_extra = {1 + self.config.max_extra})")
+                                 f"(at most {MAX_SUBMISSIONS})")
                 if all((c.phase, c.name) != key for c in missing):
                     missing.append(calc)
             else:
@@ -367,37 +413,63 @@ class Replay:
         self.bulk_magnetization = output.abs_magnetization     # for the Result
         return output.pressure
 
-    def start(self, layers, vacuum, supercell):
-        """The starting atoms of a relax (module docstring), and whether they
-        are the ideal slab (bulk positions, not rattled): only then the first
-        scf of the relax is the unrelaxed slab (Point.relaxation)."""
-        base = self.relaxed.get((layers, vacuum))
+    def ideal_thickness(self, layers):
+        """Thickness (Angstrom) of the ideal slab of `layers` layers (bulk
+        positions, slab.build_slab): sets the height of the cell of a layer
+        sweep (layer_sweep) and the start of a slab never relaxed (start)."""
+        if layers not in self.thick:
+            slab = build_slab(self.oriented, self.config.surface.termination, layers,
+                              PROBE_VACUUM)
+            self.thick[layers] = thickness(slab)
+        return self.thick[layers]
+
+    def last_relaxed(self, layers):
+        """The relaxed 1x1 slab with `layers` layers computed LAST in the walk
+        (an extra sweep starts from the previous sweep's), or None."""
+        return next((atoms for (n, _), atoms in reversed(list(self.relaxed.items()))
+                     if n == layers), None)
+
+    def start(self, layers, height, supercell, base=None):
+        """The starting atoms of a relax in a cell of height `height` (module
+        docstring), whether they are the ideal slab (bulk positions, not
+        rattled: only then the first scf of the relax is the unrelaxed slab,
+        Point.relaxation), and the vacuum of the 1x1 start (c - its thickness).
+        base: a relaxed 1x1 slab to start from (the vacuum descent); otherwise
+        the relaxed slab with the same layers and height, else the last one with
+        the same layers (last_relaxed), else the ideal slab."""
         if base is None:
-            base = next((a for (n, _), a in self.relaxed.items() if n == layers), None)
+            base = self.relaxed.get((layers, round(height, 4)))
+        if base is None:
+            base = self.last_relaxed(layers)
         surface = self.config.surface
         if base is None:
-            atoms = build_slab(self.oriented, surface.termination, layers, vacuum)
+            atoms = build_slab(self.oriented, surface.termination, layers,
+                               height - self.ideal_thickness(layers))
         else:
-            atoms = recentre(base, vacuum)
+            atoms = place(base, height)
+        vacuum = height - thickness(atoms)
         if tuple(supercell) != (1, 1):
             atoms = rattle(repeat(atoms, supercell), surface.rattle, surface.rattle_layers)
-        return atoms, base is None and tuple(supercell) == (1, 1)
+        return atoms, base is None and tuple(supercell) == (1, 1), vacuum
 
-    def calc(self, phase, layers, vacuum, supercell=(1, 1)):
-        """The relax of the slab (layers, vacuum, supercell): the one already
-        asked for by an earlier phase, or a new one in `phase`."""
-        key = (layers, round(float(vacuum), 6), tuple(supercell))
+    def calc(self, phase, layers, height, supercell=(1, 1), base=None):
+        """The relax of the slab (layers, height of the cell, supercell): the
+        one already asked for by an earlier phase, or a new one in `phase`."""
+        key = (layers, round(float(height), 4), tuple(supercell))
         if key not in self.calcs:
             grid = self.grid if tuple(supercell) == (1, 1) else self.grid_super
-            name = calculation_name(self.config, "relax", grid, layers, vacuum, supercell)
-            atoms, ideal = self.start(layers, vacuum, supercell)
+            name = calculation_name(self.config, "relax", grid, layers, height, supercell)
+            atoms, ideal, vacuum = self.start(layers, height, supercell, base)
             self.calcs[key] = Calc(phase, name, "relax", atoms, grid, layers, float(vacuum),
-                                   tuple(supercell), ideal=ideal)
+                                   tuple(supercell), ideal=ideal, height=float(height))
         return self.calcs[key]
 
     def points(self, calcs):
         """Relax the slabs of calcs (one group) and return their Point. The
-        relaxed 1x1 slabs are kept (self.relaxed) as starts of later relaxes."""
+        relaxed 1x1 slabs are kept (self.relaxed) as starts of later relaxes.
+        Point.vacuum: the gap of the RELAXED slab (c - its thickness), so that
+        the vacua of the descent, all started from one relaxed slab, differ by
+        exactly vacuum_step."""
         out = []
         for calc, output in zip(calcs, self.group(calcs)):
             relaxed = calc.atoms.copy()
@@ -413,55 +485,78 @@ class Replay:
             if part1.exists():                     # restarted: the start is in part 1
                 first = read_output(part1, "relax").first_energy
             out.append(Point(
-                calc.layers, calc.vacuum, calc.supercell, calc.phase, calc.name, output.n_atoms,
-                output.energy, calc.atoms, relaxed,
+                calc.layers, calc.height - thickness(relaxed), calc.supercell, calc.phase,
+                calc.name, output.n_atoms, output.energy, calc.atoms, relaxed,
                 per_surface_atom(output.energy, output.n_atoms, self.eps, layer_atoms) * 1000,
                 surface_energy(output.energy, output.n_atoms, self.eps, area),
                 (first - output.energy) / (2 * area) if calc.ideal else None,
-                output.abs_magnetization))
+                output.abs_magnetization, calc.height))
             if calc.supercell == (1, 1):
-                self.relaxed.setdefault((calc.layers, calc.vacuum), relaxed)
+                self.relaxed.setdefault((calc.layers, round(calc.height, 4)), relaxed)
         return out
 
-    def point(self, phase, layers, vacuum, supercell=(1, 1)):
+    def point(self, phase, layers, height, supercell=(1, 1)):
         """One slab: its Point."""
-        return self.points([self.calc(phase, layers, vacuum, supercell)])[0]
+        return self.points([self.calc(phase, layers, height, supercell)])[0]
 
-    def sweep(self, phase, parameter, fixed, start, supercell=(1, 1)):
-        """A convergence sweep of `parameter` ("layers" or "vacuum") from `start`,
-        the other one `fixed`, with the step and nstep of the input. Returns
-        (points, index of the chosen one). The rule, for both, on the direct
-        sigma in meV/A^2 with tolerance config.Config.sigma_tol:
-        convergence.converged_index (every slab from N on within the tolerance
-        of sigma(last); user, 2026-12-17: the fit is only reported)."""
+    def layer_sweep(self, extra):
+        """Layer sweep number extra + 1 (0: the first): N = start + i * step for
+        nstep + 1 + EXTRA_STEPS * extra slabs, ALL in the cell of height
+        thickness(N_max) + starting_vacuum (the same FFT grid). The fit through
+        the thickest convergence.fit_window(n) slabs gives sigma_fit; N* by
+        convergence.converged_layers. Returns (points, index of N* or None,
+        fit, slabs in the fit window, height). Records: the sweep and its fit."""
         config = self.config
-        sweep = replace(config.layers if parameter == "layers" else config.vacuum, start=start)
-        n_initial = n = sweep.nstep + 1
-        while True:
-            values = [sweep.value(i) for i in range(n)]
-            if parameter == "layers":
-                calcs = [self.calc(phase, v, fixed, supercell) for v in values]
-            else:
-                calcs = [self.calc(phase, fixed, v, supercell) for v in values]
-            points = self.points(calcs)
-            sigmas = [p.sigma * 1000 for p in points]
-            index = converged_index([sigmas], [config.sigma_tol])
-            action, detail = next_step(index, n, n_initial, config.max_extra)
-            # one record per sweep: the last complete iteration replaces the others
-            kind = f"{parameter}_sigma"
-            self.records = [r for r in self.records if (r.phase, r.kind) != (phase, kind)]
-            self.records.append(Record(phase, kind, tuple(points),
-                                       detail if action == "done" else None,
-                                       tolerance=config.sigma_tol))
-            if action == "done":
-                return points, detail
-            if action == "failed":
-                raise Failed(f"{phase}: {parameter} {detail}")
-            n += 1
+        n = config.layers.nstep + 1 + EXTRA_STEPS * extra
+        values = [config.layers.value(i) for i in range(n)]
+        height = self.ideal_thickness(values[-1]) + config.starting_vacuum
+        phase = f"1_layers_p{extra + 1}"
+        points = self.points([self.calc(phase, v, height) for v in values])
+        window = fit_window(n)
+        tail = points[-window:]
+        slab_fit = fit([p.n_atoms for p in tail], [p.energy for p in tail], self.area)
+        sigmas = [p.sigma * 1000 for p in points]
+        index = converged_layers(sigmas, slab_fit.sigma * 1000, config.sigma_tol)
+        self.records.append(Record(phase, "layers_sigma", tuple(points), index,
+                                   tolerance=config.sigma_tol, fit=slab_fit,
+                                   references=(("σ(N_max)", points[-1].sigma),
+                                               ("σ_fit", slab_fit.sigma))))
+        self.records.append(Record(phase, "layers_fit", tuple(tail), fit=slab_fit))
+        return points, index, slab_fit, window, height
 
-    def lost(self, a, b):
-        """Two slabs differ in sigma by more than the tolerance (meV/A^2)."""
-        return abs(a.sigma - b.sigma) * 1000 > self.config.sigma_tol
+    def vacuum_descent(self, reference, slab_fit):
+        """Step 2: the vacuum of N* reduced by vacuum_step at a time, from the
+        slab `reference` (N* in the cell of the last layer sweep, vacuum V0,
+        reused). VACUUM_BATCH vacua per group, each relax from the relaxed
+        reference placed in the smaller cell; stops at the first vacuum outside
+        the tolerance of sigma(reference) or of sigma_fit
+        (convergence.first_failure), or when the next vacuum would be <= 0.
+        Returns (points, V0 first; index of V*; index of the first failure or None)."""
+        config = self.config
+        tol, step = config.sigma_tol, config.vacuum_step
+        base = reference.relaxed
+        v0 = reference.height - thickness(base)
+        points, failed, k = [reference], None, 1
+        while True:
+            ks = [j for j in range(k, k + VACUUM_BATCH) if v0 - j * step > 1e-9]
+            if not ks:
+                break
+            batch = self.points([self.calc("2_vacuum", reference.layers,
+                                           reference.height - j * step, base=base)
+                                 for j in ks])
+            points += batch
+            f = first_failure([p.sigma * 1000 for p in batch], reference.sigma * 1000,
+                              slab_fit.sigma * 1000, tol)
+            if f is not None:
+                failed = len(points) - len(batch) + f
+                break
+            k += VACUUM_BATCH
+        chosen = failed - 1 if failed is not None else len(points) - 1
+        self.records.append(Record("2_vacuum", "vacuum_sigma", tuple(points), chosen,
+                                   tolerance=tol,
+                                   references=((f"σ({reference.layers}, V0)", reference.sigma),
+                                               ("σ_fit", slab_fit.sigma))))
+        return points, chosen, failed
 
     # ------------------------------------------------------------------- the walk
 
@@ -470,38 +565,26 @@ class Replay:
         config = self.config
         pressure = self.bulk()
 
-        # 1-2. layers at V_ref, then vacuum at N*
-        layer_vacuum = config.vacuum.middle
-        layer_points, i = self.sweep("1_layers", "layers", layer_vacuum, config.layers.start)
-        n_star, n_max = layer_points[i].layers, layer_points[-1].layers
-        vacuum_points, j = self.sweep("2_vacuum", "vacuum", n_star, config.vacuum.start)
-        v_star, v_max = vacuum_points[j].vacuum, vacuum_points[-1].vacuum
-
-        # 3. recheck: the most converged number of layers at the chosen vacuum
-        for passes in range(1, MAX_PASSES + 1):
-            check = self.point(f"3_check_p{passes}", n_max, v_star)
-            final = self.point(f"3_check_p{passes}", n_star, v_star)
-            if not self.lost(check, final):
+        # 1. layer sweeps, each in its own cell, until one finds N*
+        for extra in range(config.max_extra + 1):
+            layer_points, i, slab_fit, window, height = self.layer_sweep(extra)
+            action, detail = next_sweep(i, extra, config.max_extra)
+            if action == "done":
                 break
-            layer_vacuum = v_star
-            layer_points, i = self.sweep(f"3_check_p{passes}", "layers", v_star, n_star)
-            n_star, n_max = layer_points[i].layers, layer_points[-1].layers
-            vacuum_points, j = self.sweep(f"3_vacuum_p{passes}", "vacuum", n_star,
-                                          config.vacuum.start)
-            v_star, v_max = vacuum_points[j].vacuum, vacuum_points[-1].vacuum
-        else:
-            raise Failed(f"convergence in the layers lost at every recheck ({MAX_PASSES} passes)")
-        converged = layer_points[i:]
-        slab_fit = fit([p.n_atoms for p in converged], [p.energy for p in converged],
-                       self.area)
-        self.records.append(Record(layer_points[i].phase, "layers_fit", tuple(converged),
-                                   fit=slab_fit))
+            if action == "failed":
+                raise Failed(f"1_layers_p{extra + 1}: {detail}")
+        n_star = layer_points[i].layers
 
-        # 4. the supercell: detection only (user, 2026-12-16; the old step 5, a
-        # convergence in the supercell, was removed: each N relaxed into another
-        # minimum, prove_XSurf/Si_001). At the first N >= N* whose faces are images
-        # through an involution (slab.symmetric_layers), so that the rattle
-        # studies ONE face; its 1x1 at (N4, V*) is the reference of the comparison.
+        # 2. the vacuum descent at N*
+        vacuum_points, j, failed = self.vacuum_descent(layer_points[i], slab_fit)
+        final = vacuum_points[j]
+        v_star = final.vacuum
+
+        # 3. the supercell: detection only (user, 2026-12-16; a convergence in the
+        # supercell was removed: each N relaxed into another minimum,
+        # prove_XSurf/Si_001). At the first N >= N* whose faces are images through
+        # an involution (slab.symmetric_layers), so that the rattle studies ONE
+        # face; its 1x1 at (N3, V*) is the reference of the comparison.
         supercell = tuple(config.surface.supercell)
         super_final = super_reference = delta = super_n = None
         reconstruction = False
@@ -509,19 +592,25 @@ class Replay:
             super_n = symmetric_layers(self.oriented, config.surface.termination, n_star,
                                        supercell)
             if super_n is not None:
-                super_reference = final if super_n == n_star else \
-                    self.point("4_super", super_n, v_star)
-                super_final = self.point("4_super", super_n, v_star, supercell)
+                if super_n == n_star:
+                    super_reference, h3 = final, final.height
+                else:
+                    base = self.last_relaxed(super_n)
+                    h3 = (thickness(base) if base is not None
+                          else self.ideal_thickness(super_n)) + v_star
+                    super_reference = self.point("3_super", super_n, h3)
+                super_final = self.point("3_super", super_n, h3, supercell)
                 delta = (super_final.sigma - super_reference.sigma) * 1000
                 reconstruction = delta < -config.sigma_tol
 
         return Result(
             eps_bulk=self.eps, bulk_pressure=pressure, bulk_grid=self.bulk_grid,
             bulk_nosym=self.bulk_nosym, grid=self.grid, grid_super=self.grid_super,
-            area=self.area, layer_points=tuple(layer_points), layer_vacuum=layer_vacuum,
-            vacuum_points=tuple(vacuum_points), layers=n_star, vacuum=v_star,
-            layers_max=n_max, vacuum_max=v_max, final=final, check=check, fit=slab_fit,
-            passes=passes, super_final=super_final, super_reference=super_reference,
+            area=self.area, layer_points=tuple(layer_points), layer_height=height,
+            sweeps=extra + 1, fit=slab_fit, fit_points=window,
+            vacuum_points=tuple(vacuum_points), vacuum_failed=failed, layers=n_star,
+            vacuum=v_star, layers_max=layer_points[-1].layers, final=final,
+            super_final=super_final, super_reference=super_reference,
             super_delta=delta, reconstruction=reconstruction, super_layers=super_n,
             bulk_magnetization=self.bulk_magnetization)
 

@@ -51,15 +51,28 @@ from .structure import build_atoms
 def cmd_show(args, run=subprocess.run):
     """XSurf show: print slab.report and the k-point grids of slab.kpoint_grids;
     write the slab (with the supercell, not rattled) if --xyz is given.
-    Default N and V: the first number of layers of the sweep and the vacuum
-    of the layer sweep (config.Sweep.middle)."""
+    Default N: the first number of layers of the sweep; default V: the vacuum
+    that slab has in the cell of the first layer sweep (the thickest slab with
+    starting_vacuum, workflow.Replay.layer_sweep). Also printed: that cell
+    and the vacuum of each N in it."""
     config = load_config(args.file)
     surface = config.surface
-    layers = args.layers if args.layers is not None else config.layers.start
-    vacuum = args.vacuum if args.vacuum is not None else config.vacuum.middle
     oriented = orient(config.structure, surface.miller)
+
+    def thickness(n):
+        """Thickness of the ideal slab of n layers (as workflow.Replay.ideal_thickness)."""
+        z = build_slab(oriented, surface.termination, n, 10.0).positions[:, 2]
+        return float(z.max() - z.min())
+
+    values = config.layers.values
+    height = thickness(values[-1]) + config.starting_vacuum
+    layers = args.layers if args.layers is not None else config.layers.start
+    vacuum = args.vacuum if args.vacuum is not None else height - thickness(layers)
     slab = build_slab(oriented, surface.termination, layers, vacuum)
     print(report(oriented, slab))
+    print(f"\nfirst layer sweep: one cell, c = {height:.4f} A ({values[-1]} layers + "
+          f"{config.starting_vacuum:g} A); vacuum per N: "
+          + ", ".join(f"{n}: {height - thickness(n):.2f}" for n in values))
     one, big, bulk, nosym = kpoint_grids(build_atoms(config.structure).cell.array, config.kpoints,
                                          slab.cell.array, oriented_bulk(oriented).cell.array,
                                          surface.supercell)
@@ -245,7 +258,8 @@ def parser():
     p = sub.add_parser("show", help="the slab of an input, without submitting anything")
     p.add_argument("file", type=Path)
     p.add_argument("--layers", type=int, help="number of layers (default: first of the sweep)")
-    p.add_argument("--vacuum", type=float, help="vacuum, Angstrom (default: middle of the sweep)")
+    p.add_argument("--vacuum", type=float,
+                   help="vacuum, Angstrom (default: its vacuum in the cell of the first layer sweep)")
     p.add_argument("--xyz", type=Path, help="write the slab (extended xyz) to this file")
     p.set_defaults(func=cmd_show)
     p = sub.add_parser("run", help="start or restart a run")

@@ -1,69 +1,82 @@
-"""The convergence rule of the layer and vacuum sweeps (PLAN.md, section 2).
+"""The convergence rules of the layer sweep and of the vacuum descent (PLAN.md,
+section 2; docs/surface_energy.md, section 6). User's design of 2026-12-18.
 
-One rule for the layers and the vacuum, XBulk's (convergence.py there,
-user's decision of 2026-12-17), on the direct sigma (the formula) in meV/A^2
-(docs/surface_energy.md, section 6). A point of a sweep is converged if:
-- at least `min_after` (3) later points have been computed, and
-- that point and ALL later ones are within the tolerance of the most
-  converged one, the last: |sigma_j - sigma_last| < tol for every j from it on.
-The fit of Fiorentini-Methfessel is not part of the rule any more (it was,
-2026-12-15/16): it is only reported, through the converged slabs N*..last,
-with its difference from sigma(N*) (output.text); its noise when few slabs
-follow N* is the user's to judge.
-The chosen value is the FIRST converged point. If there is none, one more
-point is added to the sweep (at most max_extra in total), and the rule is
-applied again when it has been computed.
+Layers. Every slab of a sweep is in the SAME cell (the height of the thickest
+slab plus the starting vacuum: one FFT grid for all, workflow.Replay.layer_sweep).
+Two references, both in meV/A^2:
+- sigma(N_max), the direct surface energy of the thickest slab;
+- sigma_fit, the Fiorentini-Methfessel fit (surface.fit) through the thickest
+  fit_window(n) slabs of the sweep: at least 2/3 of them, from the last one
+  down, so that the thin slabs (quantum size effects, not yet asymptotic) stay
+  out of it. One fit per sweep, not one per candidate N.
+N* = the first N with at least MIN_AFTER (3) thicker slabs after it such that
+EVERY slab j from N to N_max is within the tolerance of both references:
+|sigma_j - sigma(N_max)| < tol and |sigma_j - sigma_fit| < tol. "Every", not
+"at least three": sigma oscillates with N (quantum size effects), and one slab
+out of the band disqualifies every N below it (tests/test_convergence.py on the
+old Au(111) data). No N*: the whole sweep again in a taller cell (next_sweep).
 
-Why "all later points" and not two neighbours: the surface energy of Au(111)
-oscillates with the number of layers (quantum size effects): two
-neighbouring slabs may agree by chance while the next ones move away
-(docs/surface_energy.md, section 6; tests/test_convergence.py on the old Au data).
+Vacuum. At N*, the cell is shrunk step by step (workflow.Replay.vacuum_descent);
+a point passes if it is within the tolerance of sigma(N*) in the cell of the
+sweep (the largest vacuum) AND of sigma_fit. The descent stops at the first
+point that fails; the chosen vacuum is the last one that passed (first_failure).
 
-Only pure functions: workflow.Replay.sweep passes the numbers here, and acts
-on the answer of next_step.
+Only pure functions: workflow.py passes the numbers here and acts on the answers.
 """
 
+import math
 
-def converged_index(series, tolerances, min_after=3):
-    """Index of the first converged point of a sweep, or None.
+MIN_AFTER = 3          # thicker slabs needed after a converged N
+MIN_FIT_POINTS = 4     # least slabs in the fit (user, 2026-12-16), when the sweep has them
+FIT_FRACTION = 2 / 3   # the fit takes at least this fraction of the slabs, the thickest
 
-    series:      one sequence per quantity, each with one value per point, in
-                 the order of the sweep (any common zero: only differences matter)
-    tolerances:  one tolerance per quantity, same units
-    min_after:   later points required after a converged one
-    Used by workflow.Replay.sweep.
-    """
-    series = [list(s) for s in series]
-    if len(series) != len(tolerances) or len({len(s) for s in series}) > 1:
-        raise ValueError("one tolerance per quantity, and the same number of points in each")
-    if any(v is None for s in series for v in s):
-        raise ValueError("every point needs a value of every quantity")
-    n = len(series[0]) if series else 0
-    # range(n - min_after): only points with at least min_after points after them
-    for i in range(n - min_after):
-        # s[i:] is the point and all later ones: each within tol of the last
-        if all(all(abs(v - s[-1]) < tol for v in s[i:]) for s, tol in zip(series, tolerances)):
+
+def fit_window(n):
+    """How many slabs, the thickest, go into the fit of a sweep of n slabs:
+    ceil(2n/3), at least MIN_FIT_POINTS, at most n. E.g. 6 -> 4, 7 -> 5, 9 -> 6.
+    Used by workflow.Replay.layer_sweep."""
+    return min(n, max(math.ceil(FIT_FRACTION * n - 1e-9), MIN_FIT_POINTS))
+
+
+def within(value, references, tol):
+    """value is within tol of every reference (strictly, as XBulk)."""
+    return all(abs(value - r) < tol for r in references)
+
+
+def converged_layers(sigmas, sigma_fit, tol, min_after=MIN_AFTER):
+    """Index of N* in a layer sweep (module docstring), or None.
+    sigmas: sigma of each slab, thinnest first, meV/A^2; sigma_fit: meV/A^2.
+    Used by workflow.Replay.layer_sweep."""
+    sigmas = list(sigmas)
+    if any(s is None for s in sigmas) or sigma_fit is None:
+        raise ValueError("every slab needs its sigma, and the fit is needed")
+    references = (sigmas[-1], sigma_fit) if sigmas else ()
+    for i in range(len(sigmas) - min_after):
+        if all(within(s, references, tol) for s in sigmas[i:]):
             return i
     return None
 
 
-def next_step(index, n_points, n_initial, max_extra):
-    """What to do with a sweep after converged_index (as XBulk).
+def first_failure(sigmas, sigma_ref, sigma_fit, tol):
+    """Index of the first point of a vacuum descent that is NOT within tol of
+    sigma_ref (sigma(N*) at the largest vacuum) and of sigma_fit, or None if
+    every point passes. meV/A^2. Used by workflow.Replay.vacuum_descent."""
+    for i, s in enumerate(sigmas):
+        if not within(s, (sigma_ref, sigma_fit), tol):
+            return i
+    return None
 
-    index:     the result of converged_index (None: no converged point)
-    n_points:  points computed so far (initial ones + added ones)
-    n_initial: points of the initial sweep (nstep + 1)
-    max_extra: most points that may be added (config.Config.max_extra)
 
-    Returns ("done", index), ("extend", n_points) (compute point number
-    n_points, counting from 0: config.Sweep.value(n_points)), or
-    ("failed", message) when max_extra points were added in vain.
-    Used by workflow.Replay.sweep.
-    """
+def next_sweep(index, extra_done, max_extra):
+    """What to do after a layer sweep.
+    index:      converged_layers of the sweep (None: no N*)
+    extra_done: extra sweeps already made (0 for the first sweep)
+    max_extra:  most extra sweeps (config.Config.max_extra)
+    Returns ("done", index), ("extend", extra_done + 1) (a new sweep in a
+    taller cell) or ("failed", message). Used by workflow.Replay.walk."""
     if index is not None:
         return ("done", index)
-    added = n_points - n_initial
-    if added < max_extra:
-        return ("extend", n_points)
-    return ("failed", f"not converged after {added} added points (max_extra = {max_extra}): "
-                      "widen the sweep or relax the tolerance")
+    if extra_done < max_extra:
+        return ("extend", extra_done + 1)
+    return ("failed", f"no converged number of layers after {extra_done} extra sweeps "
+                      f"(max_extra = {max_extra}): widen the sweep or relax the tolerance")

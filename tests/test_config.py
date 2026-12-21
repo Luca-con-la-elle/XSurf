@@ -21,7 +21,7 @@ BASE = {
     "ecutwfc": 80, "kpoints": [12, 12, 12],
     "surface": {"miller": [1, 1, 1]},
     "convergence": {"layers": {"start": 3, "step": 1, "nstep": 4},
-                    "vacuum": {"start": 8, "step": 2, "nstep": 4}},
+                    "starting_vacuum": 12},
     "cluster": "#!/bin/bash\n#SBATCH --time=01:00:00\npw.x -in $XSURF_NAME.pwi > $XSURF_NAME.pwo\n",
     "outdir": "scratch",
 }
@@ -48,8 +48,8 @@ def test_base_input_and_defaults(write):
     assert config.surface.supercell == (1, 1)
     assert (config.surface.rattle, config.surface.rattle_layers) == (0.05, 2)
     assert config.layers.values == [3, 4, 5, 6, 7]
-    assert config.vacuum.values == [8, 10, 12, 14, 16] and config.vacuum.middle == 12
-    assert (config.sigma_tol, config.max_extra) == (DEFAULT_SIGMA_TOL, 10) == (3.0, 10)
+    assert (config.starting_vacuum, config.vacuum_step) == (12.0, 1.0)
+    assert (config.sigma_tol, config.max_extra) == (DEFAULT_SIGMA_TOL, 3) == (3.0, 3)
     assert config.thresholds == THRESHOLDS and config.qe == {}
     assert config.run_folder == write(BASE).parent / "Au"
     assert config.max_seconds == int(3600 * MAX_SECONDS_FRACTION)
@@ -66,7 +66,7 @@ def test_required_entries(write, missing):
 def test_sweeps_and_miller_required(write):
     with pytest.raises(ConfigError, match="miller"):
         load_config(write({**BASE, "surface": {"termination": 1}}))
-    with pytest.raises(ConfigError, match="vacuum"):
+    with pytest.raises(ConfigError, match="starting_vacuum"):
         load_config(write({**BASE, "convergence": {"layers": BASE["convergence"]["layers"]}}))
     with pytest.raises(ConfigError, match="nstep"):
         load_config(write({**BASE, "convergence": {**BASE["convergence"],
@@ -143,7 +143,7 @@ def test_template_as_written(write):
     config = load_config(write(filled_template()))
     assert config.max_seconds == int(2 * 3600 * MAX_SECONDS_FRACTION)
     assert config.max_restarts == 10
-    assert "$XSURF_NAME.pwi" in config.cluster and config.vacuum.middle == 12
+    assert "$XSURF_NAME.pwi" in config.cluster and config.starting_vacuum == 12
 
 
 def test_short_input_is_the_template():

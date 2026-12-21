@@ -9,9 +9,11 @@ run (workflow.advance, before the results file) and at any time by
 Files: <prefix>_<phase>_<what>.pdf, the name says what is plotted (user,
 2026-12-17): sigma_vs_N, sigma_vs_vacuum, d_vs_N, d_vs_vacuum, E_vs_Natoms:
   sigma_vs_N         the surface energy (J/m^2) of the relaxed slabs against N
-                     (the formula), the band sigma(last) +- tolerance of the rule
-                     and the chosen N*; every layer sweep: 1_layers, 3_check_pN
-  sigma_vs_vacuum    the same against the vacuum; 2_vacuum, 3_vacuum_pN
+                     (the formula), the two bands of the rule (sigma(N_max) and
+                     sigma_fit, +- tolerance) and the chosen N*; every layer
+                     sweep: 1_layers_p1, 1_layers_p2, ... (user, 2026-12-18)
+  sigma_vs_vacuum    the same against the vacuum of the descent (2_vacuum), with
+                     the bands of sigma(N*, V0) and sigma_fit
   d_vs_N             every interlayer distance from the surface to the middle
   d_vs_vacuum        of the slab (d 1-2, d 2-3, ...: surface.relaxation against
                      output.ideal_slab), against N or the vacuum, with the bulk
@@ -155,21 +157,29 @@ def _chosen(record, parameter, x, ys):
         plt.plot([], [], " ", label="in progress: no point converged yet")
         return
     unit = " layers" if parameter == "layers" else " Å"
-    label = f"chosen: {x[i]:g}{unit}"
+    label = f"chosen: {x[i]:g}{unit}" if parameter == "layers" else f"chosen: {x[i]:.2f}{unit}"
     for y in ys:
         if y[i] is not None:
             plt.scatter(x[i], y[i], s=130, color=CHOSEN, zorder=5, label=label)
             label = None                          # one legend entry
 
 
-def _band(record, x, centre, tolerance, unit):
-    """The band of the rule, semi-transparent behind the chosen point and the
-    later ones: centre +- tolerance (sigma(last) for the sweeps of sigma)."""
-    i = record.chosen if record.chosen is not None else 0
-    pad = (x[-1] - x[0]) * 0.02 if len(x) > 1 else 0.5
-    plt.fill_between([x[i] - pad, x[-1] + pad], centre - tolerance, centre + tolerance,
-                     color=REFERENCE, alpha=BAND_ALPHA, zorder=0, linewidth=0,
-                     label=f"σ(last) ± {unit}")
+# colours of the bands of the two references of a rule (Record.references)
+BANDS = (REFERENCE, "C2")
+
+
+def _bands(record, x):
+    """The bands of the rule, semi-transparent over the whole sweep: each
+    reference of the record (sigma(N_max) or sigma(N*, V0), and sigma_fit)
+    +- the tolerance, in J/m^2 (user, 2026-12-18: two references)."""
+    tolerance = record.tolerance / 1000 * EV_PER_A2_IN_J_PER_M2
+    low, high = float(np.min(x)), float(np.max(x))
+    pad = (high - low) * 0.02 if high > low else 0.5
+    for (label, centre), color in zip(record.references, BANDS):
+        centre *= EV_PER_A2_IN_J_PER_M2
+        plt.fill_between([low - pad, high + pad], centre - tolerance, centre + tolerance,
+                         color=color, alpha=BAND_ALPHA, zorder=0, linewidth=0,
+                         label=f"{label} ± {record.tolerance:g} meV/Å²")
 
 
 def _sigma(record, parameter, path):
@@ -179,9 +189,7 @@ def _sigma(record, parameter, path):
     s = np.array([p.sigma for p in record.points]) * EV_PER_A2_IN_J_PER_M2
     plt.plot(x, s, color=COLOR)
     plt.scatter(x, s, color=COLOR)
-    # the tolerance of the rule (meV/A^2) in J/m^2, around sigma(last)
-    _band(record, x, s[-1], record.tolerance / 1000 * EV_PER_A2_IN_J_PER_M2,
-          f"{record.tolerance:g} meV/Å²")
+    _bands(record, x)
     _chosen(record, parameter, x, [list(s)])
     plt.ylabel("Surface energy (J/m²)")
     _min_span(MIN_SIGMA_SPAN)

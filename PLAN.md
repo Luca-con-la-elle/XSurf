@@ -7,7 +7,9 @@ there, and its lattice, ecutwfc, dual and k-point grid are the input here.
 Details: [docs/slab_generation.md](docs/slab_generation.md) (the slab from the Miller indices),
 [docs/surface_energy.md](docs/surface_energy.md) (σ, the fit, the relaxation analysis).
 
-Status (2026-12-16): steps 0-5, restarts, tolerance on σ in meV/Å², conv_thr 1e-8,
+Status (2026-12-18): NEW sweep design (user): the layer sweep in ONE cell, extra sweeps in taller
+cells, the vacuum descent at N*, the recheck removed (section 2; 344 tests), awaiting the user's
+commit. Before (2026-12-16): steps 0-5, restarts, tolerance on σ in meV/Å², conv_thr 1e-8,
 magnetization rule, template entry by entry, `tstress` in `qe`, `surface.bulk_reference`
 committed; 2026-12-16 (later): the layer rule against σ(last) and the fit N..last (308 tests),
 awaiting the user's commit. Next: the
@@ -22,7 +24,7 @@ second round of cluster tests (section 7), filled from prove_XBulk.
   script; job arrays; no state file: the daemon replays the sequence from the files at every beat;
   pw.x's files in the user's `outdir`, never removed; outputs `<prefix>_results.txt`, the
   global log and the run's own log `<run>/<prefix>.log` (the same lines, user 2026-12-15); SLURM states from squeue only; failures stop the run, `XSurf run` resubmits (at most
-  1 + max_extra times per calculation).
+  MAX_SUBMISSIONS = 11 times per calculation).
 - **The daemon follows the code** (2026-12-15, as XBulk: `daemon.serve`, `daemon.code_mtime`): a
   Python process keeps the code it imported, so a daemon alive since before a `git pull` would run
   the old code (it happened to XBulk's v3 runs). Between two beats, if a `.py` of the package is
@@ -54,18 +56,17 @@ second round of cluster tests (section 7), filled from prove_XBulk.
 - **Supercell (e.g. 2x2) to look for reconstructions**: a final relax of the converged slab with the
   atoms rattled; the convergence in layers and vacuum must hold in the supercell too, guaranteed or
   done again there (section 2).
-- The relaxes of the vacuum sweep start from the relaxed slab of the layer sweep.
+- The relaxes of the vacuum descent start from the relaxed slab N* of the layer sweep.
 - **Convergence**: on σ only (the work function maybe later), with XBulk's rule (3 later points).
   Tolerance on σ itself, `sigma_meV_A2` in meV/Å² (user, 2026-12-15, replacing the per-atom one of
   2026-12-14, which made open faces stricter and needed N* = 14 on Au(111)): the same precision
   for every face. Default **3 meV/Å²** (user: as few layers as possible, supercells and adsorbates
-  multiply the atoms). **Layers and vacuum: one rule on the formula** (user, 2026-12-17, replacing
-  the rule with σ(last) and the fit N..last of 2026-12-16): a point is converged when ≥ 3 points
-  follow and every point from it on is within ±tol of σ(last) (`convergence.converged_index`, as
-  XBulk); the fit of Fiorentini–Methfessel through the converged slabs N*..last is only reported
-  with its difference from σ(N*) (its noise with few slabs after N* is the user's to judge; the
-  fit through every slab was rejected: the thin slabs bias it, docs/surface_energy.md, section 6).
-  On the old Au(111) data: 3 → N* = 3, 2 → 3, 1 → 9 (last 12).
+  multiply the atoms). **The rules of 2026-12-18** (user; replacing the one rule against σ(last)
+  of 2026-12-17): layers against σ(N_max) AND σ_fit (the fit through the thickest 2/3 of the
+  slabs, ≥ 4), every slab from N* on, ≥ 3 after N* (`convergence.converged_layers`); vacuum
+  against σ(N*, V0) AND σ_fit, the first failure ends the descent (`convergence.first_failure`).
+  Section 2. On the old Au(111) data, sweeps 3..7, 3..10, ...: 3 → N* = 4 (first sweep),
+  2 → 3 (second), 1 → none up to 13 layers.
 - No dipole correction by default (symmetric slabs); a note for polar or asymmetric slabs.
 - **Decisions of 2026-12-16** (user; the fit left the rule on 2026-12-17, above): the fit stayed in
   the layer rule as a REFERENCE, to be tested on the cluster (production slabs should stay ≲ 10 layers); slabs whose two faces differ (hcp(10-10) with odd N) and their
@@ -79,20 +80,27 @@ second round of cluster tests (section 7), filled from prove_XBulk.
 | step | folder | calculations |
 |---|---|---|
 | 0 | `0_bulk` | scf of the bulk reference: ε_bulk per atom, pressure; `surface.bulk_reference` oriented (default: the oriented cell (u, v, w), k errors cancel) or primitive (the primitive cell with the user's grid, cheap, σ drifts by N_at Δε/2A, measured in the results; user 2026-12-16) |
-| 1 | `1_layers` | relax for N = start + i·step layers, at the vacuum V_ref = the middle of the initial vacuum sweep (user, 2026-12-14) |
-| 2 | `2_vacuum` | relax at N*, vacuum = start + i·step, each from the relaxed (N*, V_ref) recentred |
-| 3 | `3_check_pN`, `3_vacuum_pN` | recheck: (N_max, V*) against (N*, V*); lost → layer sweep again at V* (in `3_check_pN`), vacuum sweep again at the new N* (`3_vacuum_pN`), then the recheck again (at most 3 passes) |
-| 4 | `4_super` | only with a supercell, DETECTION only (user, 2026-12-16): N4 = the first N ≥ N* whose faces are images through an involution (`slab.symmetric_layers`); NxM from the relaxed 1x1 (N4, V*), the 2 outer layers of each face rattled as images of each other (`slab.rattle`, `slab.face_involution`), relax; σ against the 1x1 at (N4, V*) |
+| 1 | `1_layers_p<k>` | layer sweep k in ONE cell (user, 2026-12-18): c = thickness(N_max) + `starting_vacuum`, every N from `start` to N_max relaxed in it; σ_fit through the thickest `convergence.fit_window(n)` = max(ceil(2n/3), 4) slabs; N* = first N with ≥ 3 thicker slabs, every slab from N on within tol of σ(N_max) and σ_fit. No N*: sweep k+1 up to N_max + 3 steps (`workflow.EXTRA_STEPS`), new cell, every slab again (each relax from the relaxed slab with the same N of the previous sweep), at most `max_extra` extra sweeps |
+| 2 | `2_vacuum` | vacuum descent at N*: V0 = the vacuum of N* in the sweep's cell (that slab reused), then V0 − k·`vacuum_step`, 4 per job array (`workflow.VACUUM_BATCH`), also below `starting_vacuum`, never ≤ 0; each from the relaxed (N*, V0); a vacuum passes if within tol of σ(N*, V0) and of σ_fit; V* = the last before the first failure (none fails: the smallest > 0, a NOTE) |
+| 3 | `3_super` | only with a supercell, DETECTION only (user, 2026-12-16): N3 = the first N ≥ N* whose faces are images through an involution (`slab.symmetric_layers`); NxM from the relaxed 1x1 (N3, V*), the 2 outer layers of each face rattled as images of each other (`slab.rattle`, `slab.face_involution`), relax; σ against the 1x1 at (N3, V*) |
 
-- Each sweep: the relaxed σ (meV/Å²) of each point with XBulk's convergence rule
-  (`convergence.converged_index`, generalized to a list of (values, tolerance)), for the layers
-  and the vacuum alike (user, 2026-12-17). The recheck, the supercell
-  delta and its check compare σ in meV/Å² with the same tolerance.
-- **Each slab computed once**: a slab is (layers, vacuum, supercell); the first phase that asks for
-  it computes it, later phases reuse it (`workflow.Replay.calc`): the point V_ref of the vacuum
-  sweep is the point N* of the layer sweep, the (N*, V*) of the recheck is the vacuum sweep's.
-- **Where a relax starts** (`workflow.Replay.start`): the relaxed 1x1 slab with the same layers
-  (same vacuum if computed, else the first computed), recentred with the new vacuum; otherwise the
+- **Why one cell for the layer sweep** (user, 2026-12-18): with c = thickness + vacuum, every N
+  had its own FFT grid along z, and the error of that discretization entered the differences of
+  σ. In one cell it is the same for every slab. The cost: the thin slabs carry more vacuum
+  (they are the cheap slabs), and an extra sweep recomputes every slab in the new cell (short
+  relaxes: they start relaxed).
+- **Why the fit through the thickest 2/3**: the thin slabs are not in the asymptotic regime
+  (quantum size effects) and bias the intercept for ever (2026-12-16, exponential model); the
+  window starts from the thickest slab, not from the candidate N, so one fit judges every N.
+  It is the user's job to give a range that reaches the asymptotic regime.
+- **The recheck of 2026-12-14 (old step 3) removed** (user, 2026-12-18): the descent compares
+  every vacuum with the largest one and with the fit.
+- **Each slab computed once**: a slab is (layers, height c of the cell, supercell); the first
+  phase that asks for it computes it, later phases reuse it (`workflow.Replay.calc`): V0 of the
+  descent is the slab N* of the last layer sweep. Names carry c, not the vacuum.
+- **Where a relax starts** (`workflow.Replay.start`): a given relaxed slab (the descent: the
+  relaxed (N*, V0)); else the relaxed 1x1 slab with the same layers and height, else the LAST
+  one computed with the same layers, placed in the new cell (`workflow.place`); otherwise the
   ideal slab. A supercell: that 1x1 slab repeated and rattled. Deterministic (the replay).
 - **Why the supercell needs no new sweep without a reconstruction**: the in-plane k-grid of the 1x1
   is rounded up to a multiple of (s1, s2), so the NxM samples exactly the same k-points folded back
@@ -124,7 +132,7 @@ second round of cluster tests (section 7), filled from prove_XBulk.
   same input with `restart_mode = 'restart'`, same outdir; stopped parts kept as
   `<name>.part<k>.pwo`; at most `max_restarts` (10, user 2026-12-17; was 20) per "XSurf run"
   (`log.Log.restarts`), then FAILED, and a new "XSurf run" goes on from where the relax is. Restarts do not count in the
-  1 + max_extra submissions from scratch. With disk_io = 'low' pw.x leaves in outdir
+  `workflow.MAX_SUBMISSIONS` (11) submissions from scratch. With disk_io = 'low' pw.x leaves in outdir
   what the restart needs (the user's experience, 2026-12-15).
 - **Relax**: every atom free, fixed cell. The relaxation energy (E_first − E_final)/(2A) comes for
   free from the relaxes that start from the ideal slab (the layer sweep): only a column of the
@@ -144,15 +152,16 @@ kpoints: [16, 16, 16]          # the bulk grid, on the primitive cell of `struct
 surface:
   miller: [1, 1, 1]            # on the CONVENTIONAL cell; hex also [h, k, i, l]
   termination: 0               # plane index (XSurf show lists them)
-  supercell: [1, 1]            # e.g. [2, 2]: final rattled relax (step 4, detection only)
+  supercell: [1, 1]            # e.g. [2, 2]: final rattled relax (step 3, detection only)
   rattle: 0.05                 # Angstrom, supercell only, fixed seed
   rattle_layers: 2             # outer layers per face (at most N // 2), faces images through an involution
   bulk_reference: oriented     # | primitive: the cell of eps_bulk (docs/surface_energy.md, section 2)
 convergence:
-  layers: {start: 3, step: 1, nstep: 5}     # start >= 1 (AAA or ABAB stackings)
-  vacuum: {start: 8, step: 2, nstep: 4}       # Angstrom
-  sigma_meV_A2: 3.0            # tolerance on sigma, meV/A^2 (every slab from N* on within it of sigma(last))
-  max_extra: 10
+  layers: {start: 3, step: 1, nstep: 6}     # start >= 1 (AAA or ABAB stackings); >= 6 slabs
+  starting_vacuum: 12.0        # Angstrom: the vacuum of the THICKEST slab; every slab of a sweep in its cell
+  vacuum_step: 1.0             # Angstrom: the vacuum descent at N*
+  sigma_meV_A2: 3.0            # tolerance on sigma, meV/A^2 (vs sigma(N_max)/sigma(N*, V0) and sigma_fit)
+  max_extra: 3                 # extra layer sweeps, each 3 steps thicker in a taller cell
 thresholds: / qe: / run_dir: / outdir: / cluster:              # as XBulk
 ```
 
@@ -178,7 +187,8 @@ reference (≈ 0 if the lattice parameter is the equilibrium one of these settin
 ## 4. Outputs
 
 **Plots** (user, 2026-12-17, as XBulk): `plots.py`, `<run>/plots/<prefix>_<phase>_<what>.pdf`,
-`sigma_vs_N`, `sigma_vs_vacuum`, `d_vs_N`, `d_vs_vacuum` (every distance d i-(i+1)
+`sigma_vs_N` (one per layer sweep, `1_layers_p<k>`), `sigma_vs_vacuum` (the descent; both with the
+bands of the two references ± tol), `d_vs_N`, `d_vs_vacuum` (every distance d i-(i+1)
 to the middle, in Å, bulk distance in gold, by `surface.relaxation` against `output.ideal_slab`),
 `E_vs_Natoms` (Fiorentini–Methfessel, σ and ε in the legend); σ in J/m²; style of the notebook
 `Au_Interface/SLAB_Au_111.ipynb` (user 2026-12-17: default matplotlib, plot + scatter in one
@@ -224,11 +234,11 @@ form (interfaces, dissociations).
 | `lattice.py`, `kpoints.py` | XBulk | conventional and primitive cells, k-grid symmetry |
 | `parser.py` | XBulk, scf + relax, + first scf energy | pw.x output (pressure required only for the bulk scf) |
 | `qe_input.py` | XBulk, scf + relax only | pw.x input |
-| `convergence.py` | XBulk, generalized | the convergence rule |
+| `convergence.py` | new (2026-12-18) | the layer rule, the fit window, the vacuum descent, extra sweeps |
 | `config.py` | new (XBulk's helpers) | YAML → Config |
 | `slab.py` | new | Miller → primitive indices → extended Euclid → Gauss → planes, stacking, terminations → N layers + vacuum; oriented bulk; supercell; symmetric rattle (orbits of the face exchange); k-grids; `check_slab`; `report` |
 | `surface.py` | new, pure functions | σ direct, Boettger, fit; relaxation analysis |
-| `workflow.py` | new on XBulk's `Replay` | the steps of section 2: `Replay.bulk / calc / start / points / sweep / walk`, `advance`, `recentre` |
+| `workflow.py` | new on XBulk's `Replay` | the steps of section 2: `Replay.bulk / calc / start / points / layer_sweep / vacuum_descent / walk`, `advance`, `place`, `recentre` |
 | `output.py` | new on XBulk's | the results file (with the cost) |
 | `plots.py` | new, as XBulk's | the plots of every complete sweep and fit (`<run>/plots/`) |
 

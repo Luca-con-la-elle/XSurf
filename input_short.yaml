@@ -38,12 +38,10 @@ convergence:                       # R
     start: 3                       #    number of layers (a layer = stoichiometric block of planes)
     step: 1
     nstep: 6                       #    nstep + 1 slabs
-  vacuum:
-    start: 8.0                     #    Angstrom; the layer sweep uses the middle value
-    step: 2.0
-    nstep: 4
-  sigma_meV_A2: 3.0                # O  tolerance on sigma, meV/A^2 (every slab from N* on within it of sigma(last))
-  max_extra: 10                    # O  points that may be added to a sweep
+  starting_vacuum: 12.0            #    Angstrom: vacuum of the thickest slab; every slab of the sweep in that cell
+  vacuum_step: 1.0                 # O  Angstrom, step of the vacuum descent at N*
+  sigma_meV_A2: 3.0                # O  tolerance on sigma, meV/A^2 (vs sigma(N_max) and the fit of the thickest 2/3)
+  max_extra: 3                     # O  extra layer sweeps, each 3 steps thicker in a taller cell
 
 thresholds:                        # O  pw.x thresholds (defaults shown)
   scf:

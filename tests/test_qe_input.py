@@ -24,10 +24,11 @@ def config(tmp_path):
 
 def test_names(config):
     assert miller_text((1, -1, 0)) == "1m10"
-    assert calculation_name(config, "relax", (16, 16, 1), 7, 12.0) == \
-        "Au_111_t0_N_7_vac_12_1x1_k_16_16_1_relax"
-    assert calculation_name(config, "relax", (8, 8, 1), 7, 12.5, (2, 2)) == \
-        "Au_111_t0_N_7_vac_12.5_2x2_k_8_8_1_relax"
+    # a slab is named by the height of its cell (4 decimals), not by its vacuum
+    assert calculation_name(config, "relax", (16, 16, 1), 7, 26.13352) == \
+        "Au_111_t0_N_7_c_26.1335_1x1_k_16_16_1_relax"
+    assert calculation_name(config, "relax", (8, 8, 1), 7, 30.0, (2, 2)) == \
+        "Au_111_t0_N_7_c_30.0000_2x2_k_8_8_1_relax"
     assert calculation_name(config, "scf", (16, 16, 16)) == "Au_111_bulk_k_16_16_16"
     with pytest.raises(ValueError):
         calculation_name(config, "vc-relax", (1, 1, 1))

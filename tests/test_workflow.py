@@ -1,7 +1,8 @@
-"""Tests of XSurf/workflow.py on the fake cluster of conftest.py: whole runs,
-the reuse of the same slab between phases, the relaxes that start from relaxed
-slabs, the recheck that loses the convergence, the supercell with and without
-a reconstruction, failures and restarts."""
+"""Tests of XSurf/workflow.py on the fake cluster of conftest.py: whole runs
+with the user's design of 2026-12-18 (every slab of a layer sweep in ONE cell,
+extra sweeps in taller cells, the vacuum descent at N*), the reuse of the same
+slab between phases, the relaxes that start from relaxed slabs, the supercell
+with and without a reconstruction, failures and restarts."""
 
 from collections import Counter
 
@@ -9,14 +10,16 @@ import numpy as np
 import pytest
 
 from XSurf.log import Log
-from XSurf.workflow import advance, recentre
+from XSurf.workflow import advance, place, recentre, thickness
 
-from conftest import AREA_111, Model, run_to_end
+from conftest import AREA_111, Model, read_input, run_to_end
+
+D111 = 4.08 / np.sqrt(3)                   # Au(111) interlayer distance of the tests, A
 
 
 def basic(layers, vacuum, supercell):
-    """meV per surface atom: the layers converge at 6, the vacuum at 10 A."""
-    return (20.0 if layers < 6 else 0.0) + (20.0 if vacuum < 9.9 else 0.0)
+    """meV per surface atom: the layers converge at 4, the vacuum at 10 A."""
+    return (20.0 if layers < 4 else 0.0) + (20.0 if vacuum < 9.9 else 0.0)
 
 
 def phases(config):
@@ -25,91 +28,138 @@ def phases(config):
             for p in sorted(config.run_folder.iterdir()) if p.is_dir() and p.name != "plots"}
 
 
+def heights(config, phase):
+    """The height c of the cell of every .pwi of a phase folder."""
+    return [read_input(f)["cell"][2, 2] for f in (config.run_folder / phase).glob("*/*.pwi")]
+
+
 def test_whole_run(make_config, cluster):
+    """Layers 3..7 in one cell (7 layers + 12 A): N* = 4 (3 is 20 meV per surface
+    atom off; the fit through the thickest 4, 4..7, is exact). The vacuum of 4
+    layers in that cell, V0 ~ 19.2 A, goes down by 1 A in groups of 4: the first
+    below 9.9 A (k = 10) fails, V* = V0 - 9 ~ 10.2 A; the 2 vacua after it in
+    the same group are computed and only reported."""
     config = make_config()
-    model = Model(offset=basic)
-    status, result, _ = run_to_end(config, cluster, model)
+    status, result, _ = run_to_end(config, cluster, Model(offset=basic))
     assert status == "done"
-    # layers 3..7 at 12 A, extended to 9 (3 points after 6); vacuum 8..16 at N = 6
-    assert (result.layers, result.layers_max) == (6, 9)
-    assert (result.vacuum, result.vacuum_max) == (10.0, 16.0)
-    assert result.layer_vacuum == 12.0 and result.passes == 1
-    assert [p.layers for p in result.layer_points] == [3, 4, 5, 6, 7, 8, 9]
-    assert result.eps_bulk == pytest.approx(-3.2)
-    assert result.bulk_pressure == pytest.approx(0.3)
-    assert result.grid == (8, 8, 1) and result.bulk_grid == (8, 8, 8)
-    # sigma = e / A: 0.35 eV per surface atom on 7.21 A^2; the fit agrees
-    assert result.final.per_atom == pytest.approx(350.0, abs=1e-3)
+    assert (result.sweeps, result.layers, result.layers_max) == (1, 4, 7)
+    assert [p.layers for p in result.layer_points] == [3, 4, 5, 6, 7]
+    assert result.layer_height == pytest.approx(6 * D111 + 12.0)
+    assert result.fit_points == 4
+    assert result.fit.sigma == pytest.approx(0.35 / AREA_111, rel=1e-6)
+    assert result.fit.eps == pytest.approx(-3.2, abs=1e-6)
+    v0 = result.vacuum_points[0].vacuum
+    assert v0 == pytest.approx(12.0 + 3 * D111 + 2 * 0.02 * D111, abs=1e-6)   # relaxed N*
+    assert len(result.vacuum_points) == 1 + 12 and result.vacuum_failed == 10
+    assert result.vacuum == pytest.approx(v0 - 9) and result.final is result.vacuum_points[9]
     assert result.final.sigma == pytest.approx(0.35 / AREA_111, rel=1e-6)
-    assert result.fit.sigma == pytest.approx(result.final.sigma, rel=1e-6)
-    assert result.fit.eps == pytest.approx(-3.2, abs=1e-6) and result.fit.n_points == 4
+    assert result.eps_bulk == pytest.approx(-3.2) and result.bulk_pressure == pytest.approx(0.3)
+    assert result.grid == (8, 8, 1) and result.bulk_grid == (8, 8, 8)
     # relaxation energy: 20 meV per surface atom, only for relaxes from the ideal slab
     assert result.layer_points[0].relaxation * AREA_111 == pytest.approx(0.02, abs=1e-6)
-    assert all(p.relaxation is None for p in result.vacuum_points if p.phase == "2_vacuum")
+    assert all(p.relaxation is None for p in result.vacuum_points[1:])
     assert result.super_final is None and not result.reconstruction
-    assert list(phases(config)) == ["0_bulk", "1_layers", "2_vacuum", "3_check_p1"]
+    assert list(phases(config)) == ["0_bulk", "1_layers_p1", "2_vacuum"]
     assert Log().entries[-1][3].startswith("DONE ")
-    # the run's own log, next to its calculations: the same lines as the global one
     run_log = (config.run_folder / "Au.log").read_text().splitlines()
     assert run_log[-1].endswith(f"DONE {config.run_folder / 'Au_results.txt'}")
     assert len(run_log) == len([e for e in Log().entries if e[0] == "Au"])
 
 
+def test_one_cell_per_layer_sweep(make_config, cluster):
+    """The user's point: every slab of a sweep in the same cell (same FFT grid),
+    the thin ones with more vacuum."""
+    config = make_config()
+    _, result, _ = run_to_end(config, cluster, Model(offset=basic))
+    assert heights(config, "1_layers_p1") == pytest.approx([6 * D111 + 12.0] * 5)
+    starts = [p.start for p in result.layer_points]
+    assert [s.cell[2, 2] - thickness(s) for s in starts] == pytest.approx(
+        [12.0 + (7 - n) * D111 for n in range(3, 8)])
+
+
 def test_each_slab_computed_once(make_config, cluster):
-    """The point V_ref of the vacuum sweep is the point N* of the layer sweep,
-    and the recheck's (N*, V*) is the vacuum sweep's: nothing is computed twice."""
+    """V0 of the descent is the slab N* of the layer sweep: nothing twice."""
     config = make_config()
     _, result, _ = run_to_end(config, cluster, Model(offset=basic))
     names = [name for _, group in cluster.submitted for name in group]
     assert len(names) == len(set(names))
-    assert len(phases(config)["2_vacuum"]) == 4              # 8, 10, 14, 16: 12 is in 1_layers
-    reused = [p for p in result.vacuum_points if p.vacuum == 12.0][0]
-    assert reused.phase == "1_layers"
-    assert phases(config)["3_check_p1"] == [result.check.name]  # only (N_max, V*)
+    assert result.vacuum_points[0].phase == "1_layers_p1"
+    assert len(phases(config)["2_vacuum"]) == 12
+    assert [len(group) for name, group in cluster.submitted if "2_vacuum" in name] == [4, 4, 4]
 
 
 def test_vacuum_relaxes_start_from_the_relaxed_slab(make_config, cluster):
-    """The user's request: the vacuum sweep starts from the relaxed (N*, V_ref),
-    recentred: its first spacing is already contracted (0.98 of the second)."""
+    """Each relax of the descent starts from the relaxed (N*, V0), placed in the
+    smaller cell: its first spacing is already contracted (0.98 of the second),
+    and the vacua differ by exactly vacuum_step."""
     config = make_config()
     _, result, _ = run_to_end(config, cluster, Model(offset=basic))
-    for point in result.vacuum_points:
-        z = np.sort(point.start.positions[:, 2])
-        gaps = np.diff(z)
-        expected = 0.98 if point.phase == "2_vacuum" else 1.0
-        assert gaps[-1] / gaps[-2] == pytest.approx(expected, rel=1e-6)
-        assert point.start.cell[2, 2] - (z[-1] - z[0]) == pytest.approx(point.vacuum)
+    for point in result.vacuum_points[1:]:
+        gaps = np.diff(np.sort(point.start.positions[:, 2]))
+        assert gaps[-1] / gaps[-2] == pytest.approx(0.98, rel=1e-6)
+    vacua = [p.vacuum for p in result.vacuum_points]
+    assert np.diff(vacua) == pytest.approx([-1.0] * (len(vacua) - 1))
 
 
 def test_replay_writes_the_same_inputs(make_config, cluster):
-    """A beat that finds nothing new writes nothing and submits nothing."""
+    """A beat that finds nothing new writes nothing new over what exists."""
     config = make_config()
     model = Model(offset=basic)
-    for _ in range(3):                                   # bulk, layers, vacuum submitted
+    for _ in range(3):                                   # bulk, layers, first vacuum group
         advance(config, Log(), dict(cluster.queue), run=cluster)
         cluster.finish(model)
-    before = len(cluster.submitted)
     texts = {p: p.read_text() for p in config.run_folder.rglob("*.pwi")}
     status, _ = advance(config, Log(), dict(cluster.queue), run=cluster)
-    assert status == "running" and len(cluster.submitted) == before + 1   # the recheck
+    assert status == "running"
     for path, text in texts.items():
         assert path.read_text() == text
 
 
-def test_recheck_loses_the_convergence(make_config, cluster):
-    """A thick slab needs more vacuum: (9, 10 A) is 10 meV above (6, 10 A), so
-    the recheck at V* = 10 is lost: the layers are swept again at 10 A
-    (9 layers), then the vacuum again at 9 layers (12 A)."""
+def test_extra_sweeps_in_taller_cells(make_config, cluster):
+    """The layers converge only at 6: 3..7 has no N* (needs 3 slabs after it),
+    3..10 neither (the fit through 5..10 includes the 5-layer slab, 20 meV off),
+    3..13 finds 6. Each sweep in its own taller cell; a relax of a later sweep
+    starts from the relaxed slab with the same N of the previous one."""
     def offset(layers, vacuum, supercell):
-        return basic(layers, vacuum, supercell) + (10.0 if layers >= 9 and vacuum < 10.9 else 0.0)
+        return (20.0 if layers < 6 else 0.0) + (20.0 if vacuum < 9.9 else 0.0)
     config = make_config()
     status, result, _ = run_to_end(config, cluster, Model(offset=offset))
     assert status == "done"
-    assert result.passes == 2
-    assert (result.layers, result.vacuum) == (9, 12.0)
-    assert result.layer_vacuum == 10.0                 # the last layer sweep
-    names = list(phases(config))
-    assert names == ["0_bulk", "1_layers", "2_vacuum", "3_check_p1", "3_check_p2", "3_vacuum_p1"]
+    assert (result.sweeps, result.layers, result.layers_max) == (3, 6, 13)
+    assert result.fit_points == 8
+    assert list(phases(config)) == ["0_bulk", "1_layers_p1", "1_layers_p2", "1_layers_p3",
+                                    "2_vacuum"]
+    for k, n_max in ((1, 7), (2, 10), (3, 13)):
+        assert heights(config, f"1_layers_p{k}") == pytest.approx(
+            [(n_max - 1) * D111 + 12.0] * (n_max - 2))
+    # in the third sweep, 3..10 start relaxed (no relaxation energy), 11..13 ideal
+    assert [p.relaxation is None for p in result.layer_points] == [True] * 8 + [False] * 3
+    gaps = np.diff(np.sort(result.layer_points[1].start.positions[:, 2]))   # 4 layers
+    assert gaps[-1] / gaps[-2] == pytest.approx(0.98, rel=1e-6)
+
+
+def test_sweep_that_never_converges(make_config, cluster):
+    config = make_config(convergence={"layers": {"start": 3, "step": 1, "nstep": 4},
+                                      "starting_vacuum": 12.0, "max_extra": 1,
+                                      "sigma_meV_A2": 0.5})
+    oscillating = lambda layers, vacuum, supercell: 10.0 * (layers % 2)   # noqa: E731
+    status, why, _ = run_to_end(config, cluster, Model(offset=oscillating))
+    assert status == "failed"
+    assert "1_layers_p2: no converged number of layers after 1 extra sweeps (max_extra = 1)" in why
+
+
+def test_vacuum_that_never_fails(make_config, cluster):
+    """No vacuum loses the convergence: the descent goes down to the smallest
+    vacuum > 0 and takes it, with a note in the results (user, 2026-12-18)."""
+    config = make_config(convergence={"layers": {"start": 3, "step": 1, "nstep": 4},
+                                      "starting_vacuum": 12.0, "vacuum_step": 4.0,
+                                      "sigma_meV_A2": 0.5})
+    flat = lambda layers, vacuum, supercell: 20.0 if layers < 4 else 0.0   # noqa: E731
+    status, result, _ = run_to_end(config, cluster, Model(offset=flat))
+    assert status == "done" and result.vacuum_failed is None
+    assert 0 < result.vacuum <= 4.0 and result.final is result.vacuum_points[-1]
+    text = (config.run_folder / "Au_results.txt").read_text()
+    assert "NOTE: no vacuum lost convergence: V* is the smallest vacuum > 0 of the descent" in text
 
 
 def test_supercell_without_reconstruction(make_config, cluster):
@@ -121,14 +171,14 @@ def test_supercell_without_reconstruction(make_config, cluster):
     assert not result.reconstruction and result.super_layers == result.layers
     assert result.super_reference is result.final
     assert len(result.super_final.relaxed) == 4 * result.final.n_atoms
-    assert list(phases(config))[-1] == "4_super"
+    assert list(phases(config))[-1] == "3_super"
 
 
 def test_supercell_reconstruction_is_only_detected(make_config, cluster):
     """In the 2x2 the surface reconstructs (15 meV per surface atom lower):
     detected at (N*, V*) and reported; no convergence in the supercell
     (user, 2026-12-16: a separate study), so even a reconstruction that would
-    need more layers ends the run at step 4."""
+    need more layers ends the run at step 3."""
     def offset(layers, vacuum, supercell):
         extra = (-15.0 - (10.0 if layers >= 9 else 0.0)) if supercell > 1 else 0.0
         return basic(layers, vacuum, supercell) + extra
@@ -137,7 +187,7 @@ def test_supercell_reconstruction_is_only_detected(make_config, cluster):
     assert status == "done"
     assert result.reconstruction and result.super_delta == pytest.approx(-15.0 / AREA_111, abs=1e-3)
     assert result.super_layers == result.layers
-    supercells = [name for name in phases(config)["4_super"] if "_2x2_" in name]
+    supercells = [name for name in phases(config)["3_super"] if "_2x2_" in name]
     assert len(supercells) == 1 and not any(name.startswith("5_") for name in phases(config))
 
 
@@ -151,7 +201,7 @@ def test_failure_and_restart(make_config, cluster):
     assert status == "failed" and "N_4" in why and "pw.x error" in why
     Log().run_event(config, "RUN START again")
     status, result, _ = run_to_end(config, cluster, model)
-    assert status == "done" and result.layers == 6
+    assert status == "done" and result.layers == 4
     events = Counter(event.split()[0] for _, _, _, event in Log().entries)
     assert events["FAILED"] == 2                        # the calculation and the run
 
@@ -170,17 +220,8 @@ def test_lost_task_says_what_slurm_said(make_config, cluster):
             "Loading quantum-espresso\nslurmstepd: error: Detected 1 oom_kill event\n")
         return "lost"
     status, why, _ = run_to_end(config, cluster, model, kind=lost)
-    assert status == "failed" and "no output (see 1_layers/slurm-" in why
+    assert status == "failed" and "no output (see 1_layers_p1/slurm-" in why
     assert why.endswith("; slurm: slurmstepd: error: Detected 1 oom_kill event")
-
-
-def test_sweep_that_never_converges(make_config, cluster):
-    config = make_config(convergence={"layers": {"start": 3, "step": 1, "nstep": 4},
-                                      "vacuum": {"start": 8.0, "step": 2.0, "nstep": 4},
-                                      "max_extra": 2, "sigma_meV_A2": 0.5})
-    oscillating = lambda layers, vacuum, supercell: 10.0 * (layers % 2)   # noqa: E731
-    status, why, _ = run_to_end(config, cluster, Model(offset=oscillating))
-    assert status == "failed" and "1_layers: layers not converged after 2 added points" in why
 
 
 def test_recentre():
@@ -193,7 +234,12 @@ def test_recentre():
     assert moved.cell[2, 2] - (z.max() - z.min()) == pytest.approx(15.0)
     assert (z.max() + z.min()) / 2 == pytest.approx(moved.cell[2, 2] / 2)
     assert np.allclose(moved.positions[:, :2], slab.positions[:, :2])
-    assert list(moved.get_tags()) == list(slab.get_tags()) and moved.info["vacuum"] == 15.0
+    assert list(moved.get_tags()) == list(slab.get_tags())
+    assert moved.info["vacuum"] == pytest.approx(15.0)
+    placed = place(slab, 30.0)                        # a given height: the cell of a sweep
+    assert placed.cell[2, 2] == 30.0 and placed.info["vacuum"] == pytest.approx(30.0 - thickness(slab))
+    z = placed.positions[:, 2]
+    assert (z.max() + z.min()) / 2 == pytest.approx(15.0)
 
 
 def times_out(names, times):
@@ -206,23 +252,23 @@ def times_out(names, times):
 
 
 def test_restart_of_a_relax_stopped_by_max_seconds(make_config, cluster):
-    """The user's true_restart.sh in the daemon: the relax of 6 layers is
+    """The user's true_restart.sh in the daemon: the relax of 5 layers is
     stopped twice by max_seconds; it is restarted with restart_mode = 'restart'
     (same name, same outdir), its parts are kept, the run goes on to the same
     result, and the relaxation energy comes from the first part."""
     config = make_config()
     status, result, _ = run_to_end(config, cluster, Model(offset=basic),
-                                   kind=times_out(["_N_6_vac_12_"], 2))
-    assert status == "done" and (result.layers, result.vacuum) == (6, 10.0)
-    point = [p for p in result.layer_points if p.layers == 6][0]
-    folder = config.run_folder / "1_layers" / point.name
+                                   kind=times_out(["_N_5_"], 2))
+    assert status == "done" and result.layers == 4
+    point = [p for p in result.layer_points if p.layers == 5][0]
+    folder = config.run_folder / "1_layers_p1" / point.name
     assert sorted(f.name for f in folder.glob("*.pwo")) == [
         f"{point.name}.part1.pwo", f"{point.name}.part2.pwo", f"{point.name}.pwo"]
     assert "restart_mode     = 'restart'" in (folder / f"{point.name}.pwi").read_text()
     events = [e for _, _, name, e in Log().entries if name == point.name]
     submits = [e.split()[2:] for e in events if e.startswith("SUBMIT")]
     assert submits == [[], ["restart", "1"], ["restart", "2"]]
-    assert Log().submissions("Au", "1_layers", point.name) == 1     # restarts do not count
+    assert Log().submissions("Au", "1_layers_p1", point.name) == 1  # restarts do not count
     assert point.relaxation * AREA_111 == pytest.approx(0.02, abs=1e-6)   # from part 1
 
 
@@ -239,12 +285,12 @@ def test_new_start_goes_on_restarting(make_config, cluster):
     is: its parts are kept and the count starts again."""
     config = make_config(max_restarts=1)
     model = Model(offset=basic)
-    status, _, _ = run_to_end(config, cluster, model, kind=times_out(["_N_4_"], 2))
+    status, _, _ = run_to_end(config, cluster, model, kind=times_out(["_N_5_"], 2))
     assert status == "failed"
     Log().run_event(config, "RUN START again")
-    status, result, _ = run_to_end(config, cluster, model, kind=times_out(["_N_4_"], 2))
-    assert status == "done" and result.layers == 6
-    folder = next((config.run_folder / "1_layers").glob("*_N_4_*"))
+    status, result, _ = run_to_end(config, cluster, model, kind=times_out(["_N_5_"], 2))
+    assert status == "done" and result.layers == 4
+    folder = next((config.run_folder / "1_layers_p1").glob("*_N_5_*"))
     assert len(list(folder.glob("*.part*.pwo"))) == 2
 
 
@@ -262,7 +308,7 @@ def test_new_start_after_a_failure_is_from_scratch(make_config, cluster):
         return "timeout" if calls["n"] == 1 else "error"
     status, _, _ = run_to_end(config, cluster, model, kind=kind)
     assert status == "failed"
-    folder = next((config.run_folder / "1_layers").glob("*_N_4_*"))
+    folder = next((config.run_folder / "1_layers_p1").glob("*_N_4_*"))
     assert len(list(folder.glob("*.part*.pwo"))) == 1
     Log().run_event(config, "RUN START again")
     advance(config, Log(), dict(cluster.queue), run=cluster)
@@ -291,7 +337,7 @@ def test_primitive_bulk_reference(make_config, cluster):
     status, result, _ = run_to_end(config, cluster, Model(offset=basic))
     assert status == "done"
     assert result.bulk_grid == (8, 8, 8) and not result.bulk_nosym
-    assert result.eps_bulk == pytest.approx(-3.2) and result.layers == 6
+    assert result.eps_bulk == pytest.approx(-3.2) and result.layers == 4
     name = "Au_111_bulk_primitive_k_8_8_8"
     assert phases(config)["0_bulk"] == [name]
     text = (config.run_folder / "0_bulk" / name / f"{name}.pwi").read_text()
@@ -302,7 +348,7 @@ def test_primitive_bulk_reference(make_config, cluster):
 
 def test_supercell_at_the_first_symmetric_slab(make_config, cluster, monkeypatch):
     """N* whose faces are not images through an involution (e.g. hcp(10-10)
-    with N odd): step 4 goes to the next N that has one (slab.symmetric_layers),
+    with N odd): step 3 goes to the next N that has one (slab.symmetric_layers),
     and compares with the 1x1 at that same N (2026-12-16)."""
     import XSurf.workflow as workflow
     monkeypatch.setattr(workflow, "symmetric_layers", lambda oriented, t, n, s: n + 1)
@@ -325,6 +371,6 @@ def test_supercell_without_a_symmetric_slab(make_config, cluster, monkeypatch):
     config = make_config(surface={"miller": [1, 1, 1], "supercell": [2, 2]})
     status, result, _ = run_to_end(config, cluster, Model(offset=basic))
     assert status == "done" and result.super_final is None and result.super_layers is None
-    assert "4_super" not in phases(config)
+    assert "3_super" not in phases(config)
     text = (config.run_folder / f"{config.prefix}_results.txt").read_text()
     assert "not computed: no slab from N* on has two faces" in text

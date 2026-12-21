@@ -2,7 +2,7 @@
 
 Adapted from XBulk's qe_input.py. XSurf has two kinds of calculation:
 - "scf":   the oriented bulk (step 0_bulk, the reference energy per atom);
-- "relax": every slab (layer and vacuum sweeps, rechecks, supercell): the
+- "relax": every slab (layer sweeps, vacuum descent, supercell): the
            atoms move, the cell is fixed (the in-plane lattice is the bulk's,
            c is set by the vacuum).
 No &CELL: XSurf never moves the cell. No dipole correction by default (the
@@ -69,16 +69,20 @@ def miller_text(hkl):
     return "".join(str(i) if i >= 0 else f"m{-i}" for i in hkl)
 
 
-def calculation_name(config, calculation, kpoints, layers=None, vacuum=None, supercell=(1, 1)):
+def calculation_name(config, calculation, kpoints, layers=None, height=None, supercell=(1, 1)):
     """Name of one calculation: pw.x prefix, folder and file names
     (workflow.Replay.calc, workflow.Replay.bulk). It contains what changes from one calculation to the next
     in a run:
-      slab:  <prefix>_<hkl>_t<termination>_N_<layers>_vac_<vacuum>_<s1>x<s2>_k_<grid>_relax
+      slab:  <prefix>_<hkl>_t<termination>_N_<layers>_c_<height>_<s1>x<s2>_k_<grid>_relax
       bulk:  <prefix>_<hkl>_bulk_k_<grid>             (surface.bulk_reference oriented)
              <prefix>_<hkl>_bulk_primitive_k_<grid>   (surface.bulk_reference primitive)
-    e.g. "Au_111_t0_N_7_vac_12_1x1_k_16_16_1_relax". Vacuum in Angstrom,
-    without useless decimals. ecutwfc, positions, spin and "qe" are the same for
-    the whole run (a new input needs a new prefix)."""
+    e.g. "Au_111_t0_N_7_c_31.7840_1x1_k_16_16_1_relax". A slab is named by the
+    HEIGHT of its cell (Angstrom, 4 decimals), not by its vacuum (user's design of
+    2026-12-18): every slab of a layer sweep is in the same cell, so the vacuum of
+    the thin ones is not a round number, while the height is the same for all of
+    them; the same N in two cells (an extra sweep, the vacuum descent) has two
+    names. ecutwfc, positions, spin and "qe" are the same for the whole run (a new
+    input needs a new prefix)."""
     if calculation not in CALCULATIONS:
         raise ValueError(f"calculation must be one of {CALCULATIONS}, got {calculation!r}")
     surface = config.surface
@@ -88,7 +92,7 @@ def calculation_name(config, calculation, kpoints, layers=None, vacuum=None, sup
         kind = "_primitive" if surface.bulk_reference == "primitive" else ""
         return f"{start}_bulk{kind}_k_{grid}"
     s1, s2 = supercell
-    return (f"{start}_t{surface.termination}_N_{layers}_vac_{vacuum:g}_{s1}x{s2}_k_{grid}"
+    return (f"{start}_t{surface.termination}_N_{layers}_c_{height:.4f}_{s1}x{s2}_k_{grid}"
             f"_{calculation}")
 
 

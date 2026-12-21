@@ -20,9 +20,10 @@ surface:
   supercell: [1, 1]                      # [2, 2]: look for reconstructions at the end
 convergence:
   layers: {start: 3, step: 1, nstep: 8}  # 3 ... 11 layers
-  vacuum: {start: 8.0, step: 2.0, nstep: 4}   # 8 ... 16 A; layers at 12 A
+  starting_vacuum: 12.0                  # A, vacuum of the 11-layer slab (all slabs in its cell)
+  vacuum_step: 1.0                       # A, the vacuum descent at N*
   sigma_meV_A2: 3.0                      # meV/A^2 on sigma (the default)
-  max_extra: 10
+  max_extra: 3                           # extra layer sweeps
 outdir: $SCRATCH/xsurf
 cluster: |
   #!/bin/bash
