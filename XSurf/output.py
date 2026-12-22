@@ -399,10 +399,10 @@ def cost_lines(config, log_path=None):
     if not phases:
         return []
     order = sorted(phases, key=lambda ph: min(s for s, _ in phases[ph][0]))
-    hours = lambda seconds: f"{seconds / 3600:8.2f}"         # noqa: E731
-    out = ["", "== Cost (time of the pw.x runs, hours) ==",
-           f"{'phase':14s} {'calcs':>5s} {'restarts':>8s} {'elapsed':>8s} {'running':>8s} "
-           f"{'compute':>8s}"]
+    clock = lambda seconds: f"{duration(seconds):>10s}"      # noqa: E731
+    out = ["", "== Cost (time of the pw.x runs, h:mm:ss) ==",
+           f"{'phase':14s} {'calcs':>5s} {'restarts':>8s} {'elapsed':>10s} {'running':>10s} "
+           f"{'compute':>10s}"]
     every = []
     for phase in order:
         runs, calcs, parts = phases[phase]
@@ -410,14 +410,14 @@ def cost_lines(config, log_path=None):
         last = max(e for _, e in runs)
         first = submits.get(phase, min(s for s, _ in runs))
         out.append(f"{phase:14s} {len(calcs):5d} {parts[0]:8d} "
-                   f"{hours((last - first).total_seconds())} {hours(_union(runs))} "
-                   f"{hours(sum((e - s).total_seconds() for s, e in runs))}")
+                   f"{clock((last - first).total_seconds())} {clock(_union(runs))} "
+                   f"{clock(sum((e - s).total_seconds() for s, e in runs))}")
     last = max(e for _, e in every)
     first = started or min(s for s, _ in every)
     out.append(f"{'run':14s} {sum(len(phases[p][1]) for p in order):5d} "
                f"{sum(phases[p][2][0] for p in order):8d} "
-               f"{hours((last - first).total_seconds())} {hours(_union(every))} "
-               f"{hours(sum((e - s).total_seconds() for s, e in every))}")
+               f"{clock((last - first).total_seconds())} {clock(_union(every))} "
+               f"{clock(sum((e - s).total_seconds() for s, e in every))}")
     out.append("elapsed: first submission -> last end (queue included; the run: from RUN "
                "START, pauses after a FAILED too); running: at least one pw.x run active; "
                "compute: sum of the runs (x the resources of your job script)")
@@ -425,6 +425,15 @@ def cost_lines(config, log_path=None):
         out.append("~ some run has no end stamp (killed or still running): it ends at the "
                    "time its output was last written")
     return out
+
+
+def duration(seconds):
+    """Seconds as hours:minutes:seconds, e.g. 3725.4 -> "1:02:05" (user,
+    2026-12-22, as XBulk: minutes and seconds too, not only hours with 2
+    decimals). Hours are not limited to 24 ("26:00:00"). Rounded to the second.
+    Used by cost_lines."""
+    total = int(round(seconds))
+    return f"{total // 3600}:{total % 3600 // 60:02d}:{total % 60:02d}"
 
 
 def plots_line(made):
