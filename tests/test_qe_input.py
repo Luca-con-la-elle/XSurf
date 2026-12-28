@@ -64,3 +64,23 @@ def test_oriented_bulk_input(config):
     assert "calculation      = 'scf'" in text and "tstress          = .true." in text
     assert "ion_dynamics" not in text and "etot_conv_thr" not in text and "upscale" not in text
     assert nosym and "nosym            = .true." in text      # fcc(100): (u, v, w) is cubic
+
+
+def test_dipole_correction_only_in_the_slabs(tmp_path):
+    """The dipole correction of a polar slab, written by the user in qe (control: tefield,
+    dipfield; system: edir, emaxpos, eopreg, eamp), reaches the relaxes of the slabs and
+    never the scf of the bulk reference, which has no vacuum (qe_input.DIPOLE_KEYS)."""
+    (tmp_path / "Au.upf").write_text("fake")
+    path = tmp_path / "Au.yaml"
+    path.write_text(yaml.safe_dump({**BASE, "qe": {
+        "control": {"tefield": True, "dipfield": True},
+        "system": {"edir": 3, "emaxpos": 0.95, "eopreg": 0.05, "eamp": 0.0}}}))
+    config = load_config(path)
+    oriented = orient(config.structure, (1, 1, 1))
+    slab = pw_input(config, build_slab(oriented, 0, 4, 10.0), (8, 8, 1), "relax", "Au_slab")
+    bulk = pw_input(config, oriented_bulk(oriented), (8, 8, 8), "scf", "Au_bulk")
+    control = slab.split("&SYSTEM")[0]
+    assert "tefield          = .true." in control and "dipfield         = .true." in control
+    assert "edir             = 3" in slab and "emaxpos          = 0.95" in slab
+    for key in ("tefield", "dipfield", "edir", "emaxpos", "eopreg", "eamp"):
+        assert key not in bulk, key

@@ -34,6 +34,7 @@ import pytest
 import yaml
 from ase.units import Bohr, Ry
 
+from XSurf import mlip
 from XSurf.config import load_config
 from XSurf.log import Log
 from XSurf.slurm import write_job_script
@@ -214,7 +215,10 @@ def _answer(stdout="", code=0, stderr=""):
 class FakeCluster:
     """Stands in for subprocess.run (sbatch, squeue, scancel) and for the
     compute nodes, as in XBulk. finish(...) runs the pending tasks: writes
-    their .pwo with fake_output and removes them from the queue."""
+    their .pwo with fake_output and removes them from the queue.
+    Engine mlip (the group's inputs are <name>.json, 2026-12-27, as XBulk): ONE task
+    "<job>_0" for the whole group, as slurm.submit(one_task=True); finish runs
+    the real mlip.compute on it (the model of the inputs: EMT in the tests)."""
 
     def __init__(self):
         self.next_id = 1000
@@ -223,6 +227,7 @@ class FakeCluster:
         self.submitted = []                # (job name, [names])
         self.cancelled = []
         self.squeue_fails = False
+        self.groups = {}                   # "<job>_0" -> (phase folder, names): engine mlip
 
     def __call__(self, command, **kwargs):
         if command[0] == "squeue":
@@ -239,6 +244,13 @@ class FakeCluster:
         names = options["export"].split("XSURF_NAMES=")[1].split(":")
         job = str(self.next_id)
         self.next_id += 1
+        folder = Path(options["chdir"])
+        if (folder / names[0] / f"{names[0]}.json").exists():     # engine mlip
+            assert options["array"] == "0-0"
+            self.queue[f"{job}_0"] = "PENDING"
+            self.groups[f"{job}_0"] = (folder, names)
+            self.submitted.append((options["job-name"], names))
+            return _answer(f"{job}\n")
         for task, name in enumerate(names):
             self.queue[f"{job}_{task}"] = "PENDING"
             self.tasks[f"{job}_{task}"] = Path(options["chdir"]) / name
@@ -248,6 +260,12 @@ class FakeCluster:
     def finish(self, model, kind=lambda folder: "ok"):
         """Run every task in the queue: kind(folder) -> "ok" | "error" | "lost"."""
         for key in list(self.queue):
+            if key in self.groups:                 # engine mlip: the whole group
+                phase, names = self.groups[key]
+                if kind(phase / names[0]) != "lost":
+                    mlip.compute(phase, names, out=lambda line: None)
+                del self.queue[key]
+                continue
             folder = self.tasks[key]
             what = kind(folder)
             if what != "lost":

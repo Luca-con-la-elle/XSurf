@@ -7,7 +7,8 @@ Adapted from XBulk's qe_input.py. XSurf has two kinds of calculation:
            c is set by the vacuum).
 No &CELL: XSurf never moves the cell. No dipole correction by default (the
 slabs are symmetric; a note in the results otherwise): add it in the "qe"
-section (tefield, dipfield, edir, emaxpos, eopreg) if needed.
+section (tefield, dipfield, edir, emaxpos, eopreg) if needed; it goes to the
+slabs only, never to the bulk reference (DIPOLE_KEYS).
 
 pw_input writes the text, calculation_name gives the name used as pw.x prefix
 and as name of the folder and of the .pwi / .pwo files (workflow.Replay).
@@ -63,6 +64,14 @@ THRESHOLD_PLACE = {
 # Namelists written only for the calculations that read them.
 ONLY_FOR = {"ions": ("relax",)}
 
+# The dipole correction of a polar slab (2026-12-27): the user writes it in qe.system
+# (template, section qe), and it must reach the slabs only. The bulk reference (the
+# only "scf" of XSurf) is periodic in 3D, with no vacuum where the sawtooth potential
+# could go: its "dipole" would depend on where the sawtooth falls, an arbitrary field
+# acting on the crystal (and atoms inside the region of emaxpos / eopreg), so its
+# energy per atom, and every sigma, would be wrong. Removed by _settings for "scf".
+DIPOLE_KEYS = ("tefield", "dipfield", "edir", "emaxpos", "eopreg", "eamp")
+
 
 def miller_text(hkl):
     """(1, -1, 0) -> "1m10": the indices in a name of a folder (a minus sign
@@ -80,6 +89,8 @@ def calculation_name(config, calculation, kpoints, layers=None, height=None, sup
              <prefix>_<hkl>_bulk_primitive_k_<grid>   (surface.bulk_reference primitive)
       supercell: ..._<s1>x<s2>_r<k>_k_<grid>_relax   (rattle k; ..._r<k>_top / _bottom when one
                  face is rattled: rattled = (k, face), slab.rattle_modes)
+    kpoints None (engine mlip, mlip.calculation_name): "mlip" in place of
+    "k_<grid>", e.g. "Au_111_t0_N_7_c_31.7840_1x1_mlip_relax", "Au_111_bulk_mlip".
     e.g. "Au_111_t0_N_7_c_31.7840_1x1_k_16_16_1_relax". A slab is named by the
     HEIGHT of its cell (Angstrom, 4 decimals), not by its vacuum (user's design of
     2026-12-18): every slab of a layer sweep is in the same cell, so the vacuum of
@@ -90,17 +101,17 @@ def calculation_name(config, calculation, kpoints, layers=None, height=None, sup
     if calculation not in CALCULATIONS:
         raise ValueError(f"calculation must be one of {CALCULATIONS}, got {calculation!r}")
     surface = config.surface
-    grid = "_".join(str(n) for n in kpoints)
+    grid = "mlip" if kpoints is None else "k_" + "_".join(str(n) for n in kpoints)
     start = f"{config.prefix}_{miller_text(surface.miller)}"
     if layers is None:
         kind = "_primitive" if surface.bulk_reference == "primitive" else ""
-        return f"{start}_bulk{kind}_k_{grid}"
+        return f"{start}_bulk{kind}_{grid}"
     s1, s2 = supercell
     which = ""
     if rattled is not None:
         number, face = rattled
         which = f"_r{number}" + ("" if face == "both" else f"_{face}")
-    return (f"{start}_t{surface.termination}_N_{layers}_c_{height:.4f}_{s1}x{s2}{which}_k_{grid}"
+    return (f"{start}_t{surface.termination}_N_{layers}_c_{height:.4f}_{s1}x{s2}{which}_{grid}"
             f"_{calculation}")
 
 
@@ -109,8 +120,9 @@ def _settings(config, calculation, prefix, outdir, nosym, restart=False):
     Later steps win, as in XBulk: DEFAULTS, max_seconds (config.Config.max_seconds),
     the "qe" section, the "thresholds" section, then XSurf's own keys
     (calculation, prefix, outdir, pseudo_dir, ecutwfc, ecutrho, spin, tstress
-    for the bulk, nosym when kpoint_grids asks for it, restart_mode = 'restart'
-    for the restart of a calculation stopped by max_seconds)."""
+    and no dipole correction (DIPOLE_KEYS) for the bulk, nosym when kpoint_grids
+    asks for it, restart_mode = 'restart' for the restart of a calculation
+    stopped by max_seconds)."""
     settings = {name: dict(DEFAULTS.get(name, {})) for name in NAMELISTS}
     if config.max_seconds is not None:
         settings["control"]["max_seconds"] = config.max_seconds
@@ -127,6 +139,9 @@ def _settings(config, calculation, prefix, outdir, nosym, restart=False):
                                pseudo_dir=str(config.pseudo_dir))
     if calculation == "scf":
         settings["control"]["tstress"] = True
+        for key in DIPOLE_KEYS:                    # the bulk has no vacuum (DIPOLE_KEYS)
+            settings["system"].pop(key, None)
+            settings["control"].pop(key, None)     # tefield / dipfield are &CONTROL keys in pw.x
     settings["system"].update(ecutwfc=config.ecutwfc, ecutrho=config.dual * config.ecutwfc)
     settings["system"].update(SPIN[config.spin])
     if nosym:

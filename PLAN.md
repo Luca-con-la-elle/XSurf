@@ -7,12 +7,13 @@ there, and its lattice, ecutwfc, dual and k-point grid are the input here.
 Details: [docs/slab_generation.md](docs/slab_generation.md) (the slab from the Miller indices),
 [docs/surface_energy.md](docs/surface_energy.md) (σ, the fit, the relaxation analysis).
 
-Status (2026-12-21, commit 1f8a703): everything written is committed: the sweep design of 2026-12-18
-(layer sweep in ONE cell, taller cells if no N*, vacuum descent), `minimum_vacuum` and σ default 1 meV/Å²
-(section 2), species tags and moments per atom (section 4; docs/slab_generation.md, section 12), the
-search for reconstructions with several rattles (section 2, step 3). None of it has run with a real pw.x
-yet. Next: the runs listed in TESI/prove_XSurf/NOTES_2026-12-21.md, first of all
-`Au_111_us_v3` (does the one cell reduce the oscillation of σ(N)?).
+Status (2026-12-27): everything up to 2026-12-21 committed (the sweep design of 2026-12-18,
+`minimum_vacuum`, σ default 1 meV/Å², tags and moments per atom, the search for reconstructions);
+none of it has run with a real pw.x yet. 2026-12-27, awaiting the user's commit: the engine mlip
+ported from XBulk (section 4b) and the dipole correction kept out of the bulk reference
+(`qe_input.DIPOLE_KEYS`, section 6). Next: the runs of TESI/prove_XSurf/NOTES_2026-12-27.md and the
+limit tests of TESI/prove_XSurf/limits, first of all `Au_111_us_v3` (does the one cell reduce the
+oscillation of σ(N)?).
 
 ---
 
@@ -256,6 +257,37 @@ them: |total| / absolute more than `output.LOST_ORDER` = 0.5 above the same frac
 For every magnetic system the results give the moments of the final slab, plane by plane
 (`output.site_lines`). The same in XBulk.
 
+## 4b. Engine mlip: a machine-learning potential (2026-12-27, ported from XBulk)
+
+The engine of XBulk (its PLAN.md, section 2, "Engine mlip", user 2026-12-22), with the same
+rules: the same workflow and criteria, the model used as it is (never corrected), no magnetism,
+no new command, one task per group. `engine: qe | mlip` (`config.ENGINES`), the `mlip` section
+the same as XBulk's (`config.Mlip`, `MLIP_DEFAULTS`, `_mlip`), `mlip.py` copied and adapted.
+- **Required** (`config.REQUIRED_MLIP`): structure, surface, convergence, mlip. pseudo_dir, pseudos,
+  dual, spin, ecutwfc, kpoints, outdir, cluster: pw.x's, ignored if written; spin "none" and no
+  starting magnetization or angles whatever the YAML says (tags stay as labels).
+- **The single point of contact** is `workflow.Replay.group` / `_submit`: `<name>.json`
+  (`mlip.write_input`) instead of the .pwi, `<name>.mlo` read by `mlip.read_output` into the same
+  `parser.PwOutput` (`engine` "mlip", `PwOutput.mlip_problems`); every grid None
+  (`Replay.__init__`), so `qe_input.calculation_name` writes "mlip" in place of "k_<grid>"; one task
+  per phase group (`slurm.submit(one_task=True)`, `slurm.mlip_command` adds
+  `<launcher> <python> -m XSurf.mlip` to job.sh); no outdir, no restarts.
+- **Above that point nothing changes**: bulk reference, layer sweeps, fit window, vacuum descent,
+  rattles, the results (section 1 names the model, `output.mlip_lines`, `output.model_record`;
+  section 9 the optimizer criteria; `output.cost_lines` from the .mlo), the plots, `XSurf plot`.
+- **Kinds**: scf (bulk reference: energy, stress → pressure with pw.x's sign) and relax (every slab,
+  fixed cell, FixSymmetry as pw.x, BFGS or FIRE, pw.x's criteria from `thresholds.relax`,
+  `mlip.criteria`); the first energy of a relax is the ideal slab's (`Point.relaxation`).
+- **Backends** (`mlip.backend`): ase and torchsim, the code of XBulk's `mlip.py` (its PLAN.md,
+  additions of 2026-12-27): torchsim relaxes the slabs of a group in one batch on the GPU, the same
+  criteria and results (checked on Au(111) with MACE-MPA-0: the same σ(N), N*, V*).
+- **bulk_reference**: oriented and primitive give the same ε_bulk with a model (no k-points);
+  kept as an option, the name tells them apart.
+- **The bulk** of `structure` must be the equilibrium of the same model (XBulk with the engine mlip):
+  told in the template, the README and the results (pressure of the bulk reference), not checked.
+- Tests: `tests/test_mlip.py` (the module on Au(111) with EMT), `tests/test_mlip_run.py` (whole runs
+  on the fake cluster, `conftest.FakeCluster` running the real `mlip.compute`).
+
 ## 5. Modules
 
 | module | origin | does |
@@ -272,8 +304,10 @@ For every magnetic system the results give the moments of the final slab, plane 
 | `workflow.py` | new on XBulk's `Replay` | the steps of section 2: `Replay.bulk / calc / start / points / layer_sweep / vacuum_descent / walk`, `advance`, `place`, `recentre` |
 | `output.py` | new on XBulk's | the results file (with the cost) |
 | `plots.py` | new, as XBulk's | the plots of every complete sweep and fit (`<run>/plots/`) |
+| `mlip.py` | XBulk (2026-12-27) | engine mlip: inputs (.json), the calculations with ASE (`compute`, the job's `main`), outputs (.mlo) → `PwOutput` |
 
-`pyproject.toml`: numpy, scipy, pyyaml, ase (3.29-3.30), spglib (2.x), matplotlib, pytest.
+`pyproject.toml`: numpy, scipy, pyyaml, ase (3.29-3.30), spglib (2.x), matplotlib, pytest; extra
+`mlip` (engine mlip, `install.sh --mlip`): mace-torch, torch < 2.16, torch-dftd.
 
 ## 6. Known limits
 
@@ -281,7 +315,9 @@ For every magnetic system the results give the moments of the final slab, plane 
   remove atoms (Au(110) missing-row, the Au(111) herringbone) are out of reach.
 - Non-stoichiometric slabs and chemical potentials (compounds with different terminations): out of
   scope. An asymmetric stoichiometric slab gives the average σ of its two faces (a note).
-- Polar slabs: only a note; the dipole correction is the user's, in `qe`.
+- Polar slabs: only a note; the dipole correction is the user's, in `qe` (`control`: tefield,
+  dipfield; `system`: edir, emaxpos, eopreg). Written in the slabs only: the bulk reference
+  is periodic in 3D, its "dipole" would be arbitrary (`qe_input.DIPOLE_KEYS`, 2026-12-27).
 - ecutwfc and k-density are taken from the bulk, not converged again for the slab (a later option).
 - `bulk_reference: primitive`: σ(N) drifts linearly with N (measured in the results, not removed).
 - ASE 3.29 writes empty `&FCP` and `&RISM` namelists (known only since QE 7.1): removed by

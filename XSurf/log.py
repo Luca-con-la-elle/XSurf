@@ -14,6 +14,7 @@ One line per event:
 
     2026-12-15 10:00:00 | Au | Au | Au.upf | 1_layers | Au_111_t0_N_3_vac_12_1x1_k_16_16_1_relax | SUBMIT 1000_0
     time                | prefix | elements | pseudopotentials | phase | point | event
+    (engine mlip: "mlip:<model>" instead of the pseudopotentials, potentials)
 
 - run events have phase and point "-": "RUN START <yaml>", "DONE <results file>", "FAILED <why>",
   "STOP"; the latest one says whether the run is active (active_runs: the
@@ -52,6 +53,18 @@ class _NoRun:
 
 
 _NO_RUN = _NoRun()
+
+
+def potentials(config):
+    """The fourth field of a line: what gives the energies of the run, as XBulk.
+    pw.x: its pseudopotential files, one per element ("Au.upf"); engine mlip:
+    "mlip:" and the name of the model file (or the model's name), e.g.
+    "mlip:mace-mpa-0-medium.model". Read with a default: the log also gets
+    stand-ins for a config without an engine (the ERROR of an unreadable YAML in
+    daemon.beat). Used by Log.write."""
+    if getattr(config, "engine", "qe") == "mlip":
+        return f"mlip:{Path(config.mlip.model).name}"
+    return ",".join(config.pseudos[e] for e in config.elements)
 
 
 def run_log_path(config):
@@ -107,11 +120,10 @@ class Log:
 
     def write(self, config, phase, point, event):
         """Append one line to the global log and to the run's log (run_log_path):
-        config gives prefix, elements, pseudopotentials and the run folder."""
+        config gives prefix, elements, potentials (potentials) and the run folder."""
         event = event.replace("|", "/").replace("\n", " ")
-        pseudos = ",".join(config.pseudos[e] for e in config.elements)
         fields = [time.strftime("%Y-%m-%d %H:%M:%S"), config.prefix, ",".join(config.elements),
-                  pseudos, phase, point, event]
+                  potentials(config), phase, point, event]
         line = SEPARATOR.join(fields) + "\n"
         for path in (self.path, run_log_path(config)):
             if path is not None:

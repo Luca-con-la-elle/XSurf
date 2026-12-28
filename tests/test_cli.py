@@ -26,6 +26,18 @@ def test_show(tmp_path, capsys):
     assert len(read(xyz)) == 16                      # 4 layers x 1 atom x 2x2
 
 
+def test_show_engine_mlip(tmp_path, capsys):
+    """XSurf show with the engine mlip (2026-12-27): the same slab, no k-points (none
+    exist), the rattle modes of the supercell still printed."""
+    from test_config import MLIP
+    path = tmp_path / "Au.yaml"
+    path.write_text(yaml.safe_dump({**MLIP, "surface": {"miller": [1, 1, 1], "supercell": [2, 2]}}))
+    assert main(["show", str(path), "--layers", "4"]) == 0
+    out = capsys.readouterr().out
+    assert "stacking: A B C" in out and "engine mlip: no k-points; model emt" in out
+    assert "k-points from the bulk grid" not in out and "rattled" in out
+
+
 def test_show_missing_entry(tmp_path, capsys):
     path = tmp_path / "Au.yaml"
     path.write_text(yaml.safe_dump({k: v for k, v in BASE.items() if k != "surface"}))

@@ -16,6 +16,9 @@ bulk converged with XBulk and the Miller indices of a surface it
 5. writes σ (direct, Boettger, fit), the relaxed structure ready for pw.x and its
    relaxation plane by plane, in one file.
 
+The same sequence can be computed by a machine-learning potential instead of pw.x
+(`engine: mlip`, section 6).
+
 **What XSurf does not do**: it does not check your input (as XBulk). It only checks that
 everything it needs is there and that your bulk k-point grid respects the symmetry of the
 lattice. It does not converge ecutwfc or the k-point density again: they are the bulk's.
@@ -31,7 +34,7 @@ The design is in [PLAN.md](PLAN.md); the physics in
 ```bash
 git clone <the XSurf repository> && cd XSurf
 module load python/3.11          # any python >= 3.10 ("module avail python")
-./install.sh                     # or ./install.sh /path/to/python3.11
+./install.sh                     # or ./install.sh /path/to/python3.11; --mlip: section 6
 XSurf --help                     # in a new shell, without loading anything
 ```
 
@@ -317,10 +320,82 @@ the slab N* of the layer sweep) uses the one already there. Names:
 of the cell, supercell, grid). Use a new `prefix` for a new run.
 pw.x's own files are in `<outdir>/<prefix>/<phase>/<name>/`, never removed by XSurf.
 
-## 6. Limits
+## 6. Engine mlip: a machine-learning potential
+
+With `engine: mlip` XSurf runs the same sequence (bulk reference, layer sweeps, vacuum descent,
+supercell rattles, the same rules and tolerance), but every energy and force comes from a
+**machine-learning interatomic potential** (a MACE foundation model, through ASE) instead of
+pw.x. It is the engine of XBulk (its README, section 6), ported on 2026-12-27: the `mlip`
+section is the same in the two inputs. You still type only `XSurf run file.yaml`.
+
+**The physics is the model's**: the surface energies are those of its training (MACE-MPA-0:
+PBE / PBE+U of VASP), used **as they are**, never corrected. Compare with a pw.x run before
+trusting it for a surface.
+
+**The bulk must be the model's.** The lattice of `structure` must be the equilibrium of the
+SAME model: run XBulk with `engine: mlip` first and paste its structure at V₀ (the results file
+gives the pressure of the bulk reference, ~0 when it is).
+
+### Install and model
+
+```bash
+./install.sh --mlip              # also mace-torch (torch with CUDA: several GB; torch < 2.16)
+                                 # and torch-dftd (the D3 of mlip.dispersion)
+mkdir -p ~/models && cd ~/models # then the model file, ON A LOGIN NODE (compute nodes: no internet)
+wget https://github.com/ACEsuit/mace-foundations/releases/download/mace_mpa_0/mace-mpa-0-medium.model
+```
+
+### The input
+
+```yaml
+engine: mlip
+prefix: Au_mlip                  # a new prefix (a new engine or model: new names)
+structure: {...}                 # the bulk of the SAME model (XBulk, engine mlip)
+surface: {...}                   # as for pw.x
+convergence: {...}               # as for pw.x
+mlip:
+  model: $HOME/models/mace-mpa-0-medium.model
+  dispersion: false              # true: D3(BJ), as vdw_corr with pw.x (MoS2, graphite)
+  cluster: |                     # the job script WITHOUT the command: XSurf adds it
+    #!/bin/bash
+    #SBATCH --time=00:30:00
+    #SBATCH --gres=gpu:1
+    ...
+```
+
+Example: [examples/Au_111_mlip.yaml](examples/Au_111_mlip.yaml).
+
+- **Needed**: `structure`, `surface`, `convergence`, `mlip` (with `model` and `cluster`). Also
+  read: `prefix`, `run_dir`, `thresholds.relax` (the criteria of the relaxes, as pw.x's: every
+  force component ≤ `forc_conv_thr` × 25.711 eV/Å, energy change of the last step ≤
+  `etot_conv_thr`), `qe.control.nstep` (their most steps).
+- **Ignored**: the entries of pw.x (`pseudo_dir`, `pseudos`, `dual`, `spin`, magnetization,
+  `ecutwfc`, `kpoints`, `outdir`, `max_restarts`, `cluster`, the rest of `qe`): the same file works
+  with both engines, changing `engine`. Tags stay in the names of the atoms (no spin).
+- **The job script** (`mlip.cluster`): only the `#SBATCH` lines and the setup; XSurf adds
+  `<launcher> <python of XSurf> -m XSurf.mlip`. Every group (a layer sweep, the vacuum descent,
+  the rattles) is **one job of one task**; its output is `<phase>/slurm-<job>_0.out`.
+
+### What changes in the run
+
+| | pw.x | engine mlip |
+|---|---|---|
+| names | `Au_111_t0_N_7_c_26.1335_1x1_k_16_16_1_relax` | `Au_111_t0_N_7_c_26.1335_1x1_mlip_relax` |
+| files of a calculation | `<name>.pwi`, `<name>.pwo` | `<name>.json`, `<name>.mlo` |
+| k-points | from the bulk grid | none: `bulk_reference` oriented and primitive give the same ε_bulk |
+| a job | one task per calculation | one task per group (the model loaded once) |
+| restarts after max_seconds | yes | none (no calculation is long) |
+| results file | pseudopotentials, cutoff, k-points, magnetization, pw.x thresholds | the model (sha256, devices, versions), the optimizer criteria |
+
+`XSurf show` works the same (the slab does not depend on the engine) and says "engine mlip: no
+k-points".
+
+## 7. Limits
 
 - A relax finds only displacive reconstructions, commensurate with the supercell: those that
   add or remove atoms (Au(110) missing row, the Au(111) herringbone) cannot appear.
 - Non-stoichiometric slabs and chemical potentials are out of scope; a slab whose two faces
   differ gives their average σ (a note in the results); polar slabs need your dipole correction.
 - ecutwfc and the k-point density are the bulk's: not converged again for the slab.
+- Engine mlip: the model as it is (its training limits are the result); no magnetism; backend
+  `torchsim` (a group in one GPU batch, D3 included) not with the model `emt`.

@@ -102,8 +102,13 @@ its modules copied and adapted (do not import from XBulk, do not change XBulk fr
   differ; `surface.reconstruction_energy`, `group_minima`; `output.supercell_lines`: every rattle in
   a table, every distinct minimum below −tol with its structure; `symmetric_layers` removed. No
   convergence in the supercell (user). Committed (1f8a703).
-- **Next session: read TESI/prove_XSurf/NOTES_2026-12-21.md** (state, decisions, cluster runs to do, open points).
-  Nothing of 2026-12-18 / 21 has run with a real pw.x yet.
+- 2026-12-27: ENGINE MLIP ported from XBulk (PLAN.md section 4b: `engine: qe | mlip`, the same `mlip`
+  section, `mlip.py`, one task per group, names with "mlip" in place of "k_<grid>", `output.mlip_lines`;
+  tests/test_mlip.py, tests/test_mlip_run.py); the dipole correction never reaches the bulk reference
+  (`qe_input.DIPOLE_KEYS`; tefield / dipfield belong to qe.control, the template said qe.system);
+  extra `mlip` in pyproject, `install.sh --mlip`. Awaiting the user's commit.
+- **Next session: read TESI/prove_XSurf/NOTES_2026-12-27.md** (state, decisions, cluster runs to do, open points).
+  Nothing of 2026-12-18 / 21 / 27 has run with a real pw.x (or MACE) yet; limit tests in TESI/prove_XSurf/limits.
 - Jobs: 1 GPU, 8 CPUs, `pw.x -nk 1`, 2 hours (the user's practice): restarts do the rest.
 - The global log is ~/.xsurf/xsurf.log ($XSURF_HOME in the tests); job script variable $XSURF_NAME.
 
@@ -111,6 +116,7 @@ its modules copied and adapted (do not import from XBulk, do not change XBulk fr
 - No checks of the input beyond "everything needed is there" and the k-grid symmetry. The checks of
   the generated slab (slab.check_slab) are not input checks: a failure is a bug of XSurf.
 - `cluster:` is the whole job script; XSurf adds 2 lines ($XSURF_NAME) and sbatch options.
+  Engine mlip: `mlip.cluster` without the command; XSurf adds `<launcher> <python> -m XSurf.mlip`.
 - Only outputs: `<run>/<prefix>_results.txt`, the global log `~/.xsurf/xsurf.log`, the run's
   log `<run>/<prefix>.log` (the same lines, written by log.Log.write; user 2026-12-15) and,
   since 2026-12-17 (user), the plots in `<run>/plots/`.
@@ -132,7 +138,7 @@ its modules copied and adapted (do not import from XBulk, do not change XBulk fr
 - leonardo (CINECA), as XBulk. Never run pw.x or any heavy computation on the login node.
 
 ## Commands
-- Install: `./install.sh [python]` (venv, command `XSurf` in ~/.local/bin). By hand:
+- Install: `./install.sh [--mlip] [python]` (venv, command `XSurf` in ~/.local/bin; `--mlip`: mace, torch). By hand:
   `python -m venv .venv && .venv/bin/pip install -e ".[dev]"`.
 - Tests: `pytest` (from the XSurf folder).
 - `XSurf show file.yaml [--layers N] [--vacuum V] [--xyz slab.xyz]`: the slab, without submitting.

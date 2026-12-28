@@ -121,6 +121,50 @@ DEFAULT_BULK_REFERENCE = "oriented"
 DEFAULT_MAX_RESTARTS = 10      # restarts after max_seconds (user, 2026-12-17; was 20, the user's true_restart.sh):
                                # ~20 h of one calculation with 2-hour jobs
 
+# The engines that compute energies and forces (user, 2026-12-22, as XBulk; ported
+# 2026-12-27): "qe" = pw.x (the default, everything above); "mlip" = a
+# machine-learning interatomic potential (a MACE foundation model) through ASE,
+# run by the jobs (mlip.compute, "python -m XSurf.mlip" written by XSurf in
+# job.sh: the user still runs "XSurf run"). The sequence of the run is the same
+# (bulk reference, layer sweeps, vacuum descent, supercell); with "mlip" there are
+# no cutoff and no k-points, and the magnetism is ignored (spin "none"). The model
+# is used as it is: its limits (training, softening) are not corrected.
+ENGINES = ("qe", "mlip")
+
+# The "mlip" section: entry -> (default, allowed values), as XBulk's (the same
+# section, so the same YAML block works in both). Only the entries the code
+# branches on have a list; model and cluster are required (MLIP_REQUIRED).
+#   dtype:      precision of the model; float64 by default: sigma is compared in
+#               meV/A^2, and float32 noise is of that order on a slab
+#   backend:    "ase" (one structure at a time, symmetry kept by FixSymmetry, BFGS
+#               or FIRE) or "torchsim" (every calculation of a kind of the group in
+#               one batch on the GPU, the same criteria: mlip.compute_torchsim;
+#               dispersion included; not with the model emt)
+#   device:     "auto" = cuda if the job sees a GPU (the gres of mlip.cluster),
+#               otherwise cpu; or "cuda" / "cpu"
+#   dispersion: True = D3(BJ) added to the model (mace_mp); a choice of the
+#               physics, as vdw_corr with pw.x: False by default
+#   optimizer:  "bfgs" (as pw.x) or "fire": the algorithm, tunable when a relax
+#               does not converge (never the physics)
+MLIP_DEFAULTS = {
+    "dtype": ("float64", ("float32", "float64")),
+    "backend": ("ase", ("ase", "torchsim")),
+    "device": ("auto", ("auto", "cuda", "cpu")),
+    "dispersion": (False, (False, True)),
+    "optimizer": ("bfgs", ("bfgs", "fire")),
+}
+MLIP_REQUIRED = ("model", "cluster")
+
+# mlip.launcher (optional, as XBulk): free text in front of the command XSurf adds
+# at the end of job.sh ("<launcher> <python> -m XSurf.mlip"; slurm.mlip_command),
+# e.g. "srun" or "time srun". Default: nothing.
+DEFAULT_LAUNCHER = ""
+
+# The model "emt": ASE's EMT calculator (effective medium theory: Al, Cu, Ag, Au,
+# Ni, Pd, Pt), instead of a MACE model. Only to test the chain of a run (the
+# tests, a first try on a cluster) in seconds and without a GPU: not physics.
+EMT_MODEL = "emt"
+
 
 class ConfigError(ValueError):
     """Something needed is missing from the input (or the k-point grid breaks
@@ -180,17 +224,32 @@ class Sweep:
 
 
 @dataclass(frozen=True)
+class Mlip:
+    """The "mlip" section (engine mlip; MLIP_DEFAULTS), as XBulk's. Made by _mlip;
+    written into every input of a calculation by mlip.write_input, read by
+    mlip.compute in the job."""
+    model: str                     # absolute path of a model file, a name known to
+                                   # mace_mp (downloaded: needs internet), or EMT_MODEL
+    dtype: str = "float64"
+    backend: str = "ase"
+    device: str = "auto"
+    dispersion: bool = False
+    optimizer: str = "bfgs"
+
+
+@dataclass(frozen=True)
 class Config:
     """The whole input: the result of load_config."""
     structure: Structure           # the bulk -> structure.build_atoms, slab.py
     prefix: str                    # start of every calculation name
-    pseudo_dir: Path               # -> qe_input
-    pseudos: dict                  # element -> file name
-    dual: float                    # ecutrho / ecutwfc
-    spin: str                      # key of SPIN
-    starting_magnetization: dict   # {} if not given
-    ecutwfc: float                 # Ry, converged on the bulk (XBulk)
-    kpoints: tuple                 # (n1, n2, n3) of the bulk primitive cell (XBulk) -> slab.kpoint_grids
+    pseudo_dir: Path | None        # -> qe_input; None with engine mlip
+    pseudos: dict                  # element -> file name; {} with engine mlip
+    dual: float | None             # ecutrho / ecutwfc; None with engine mlip
+    spin: str                      # key of SPIN ("none" with engine mlip)
+    starting_magnetization: dict   # {} if not given (and with engine mlip)
+    ecutwfc: float | None          # Ry, converged on the bulk (XBulk); None with engine mlip
+    kpoints: tuple | None          # (n1, n2, n3) of the bulk primitive cell (XBulk) -> slab.kpoint_grids;
+                                   # None with engine mlip (no k-points)
     surface: Surface
     layers: Sweep                  # number of layers (slab.py: a layer = a stoichiometric block)
     starting_vacuum: float         # Angstrom: the gap of the THICKEST slab of a layer sweep;
@@ -202,14 +261,20 @@ class Config:
     max_extra: int                 # extra layer sweeps, each in a taller cell
     thresholds: dict               # {"scf": {...}, "relax": {...}}, see THRESHOLDS
     qe: dict                       # {namelist: {key: value}}: free pw.x settings
-    cluster: str                   # the job script, as written by the user
+    cluster: str                   # the job script of the engine, as written by the user:
+                                   # "cluster" for qe, "mlip.cluster" for mlip
     max_restarts: int              # restarts of a calculation stopped by max_seconds (workflow.Replay.group)
     run_dir: Path                  # parent of the run folder
-    outdir: Path                   # parent of pw.x's outdirs (e.g. on $SCRATCH)
+    outdir: Path | None            # parent of pw.x's outdirs (e.g. on $SCRATCH); optional with
+                                   # engine mlip, which writes nothing there
     source: Path | None = None     # the YAML file that was read
     # tag or element -> (angle1, angle2) in degrees, as XBulk (noncollinear only), but
     # here z is the surface normal and x is u (start_moments); {} if not given
     magnetization_angles: dict = field(default_factory=dict)
+    engine: str = "qe"             # key of ENGINES
+    mlip: Mlip | None = None       # the "mlip" section with engine mlip, else None
+    launcher: str = DEFAULT_LAUNCHER   # mlip.launcher: in front of the command of the job
+                                   # (engine mlip; slurm.mlip_command)
 
     @property
     def elements(self):
@@ -415,13 +480,65 @@ def _folder(value, base):
 REQUIRED = ("structure", "pseudo_dir", "pseudos", "dual", "spin", "ecutwfc", "kpoints",
             "surface", "convergence", "outdir", "cluster")
 
+# Required with engine mlip (as XBulk's REQUIRED_MLIP): the bulk, the surface, the
+# sweeps and the model. No pseudopotentials, dual, spin, ecutwfc, kpoints (pw.x's:
+# if written they are ignored, so the same file works with both engines), no outdir
+# (pw.x's temporary files), and the job script is mlip.cluster instead of cluster.
+REQUIRED_MLIP = ("structure", "surface", "convergence", "mlip")
+
+
+def _model(value, base, check):
+    """mlip.model -> Mlip.model, as XBulk. EMT_MODEL stays as it is. A path (it has
+    a "/" or ends in ".model") is expanded as the folders (_folder) and, if check,
+    must exist, as a pseudopotential file. Anything else is a name for mace_mp (e.g.
+    "medium-mpa-0"), downloaded by mace in the job: the compute nodes of leonardo
+    have no internet, so a file is the safe choice. Used by _mlip."""
+    text = str(value)
+    if text == EMT_MODEL:
+        return text
+    if "/" in text or text.endswith(".model"):
+        path = _folder(text, base)
+        if check and not path.is_file():
+            raise ConfigError(f"mlip.model: file not found: {path}")
+        return str(path)
+    return text
+
+
+def _mlip(data, base, check):
+    """The "mlip" section -> (Mlip, its job script, its launcher), as XBulk. Needs
+    MLIP_REQUIRED; launcher is free text (DEFAULT_LAUNCHER); every other entry gets
+    its default from MLIP_DEFAULTS and must be one of its allowed values (the code
+    branches on them: a typo would otherwise silently pick a branch). check: as
+    load_config's check_pseudos, for the model file. Used by load_config."""
+    data = _given(data)
+    _need(data, MLIP_REQUIRED, "mlip")
+    values = {}
+    for key, (default, allowed) in MLIP_DEFAULTS.items():
+        value = data.get(key, default)
+        if value not in allowed:
+            raise ConfigError(f"mlip.{key}: choose one of {', '.join(map(str, allowed))}")
+        values[key] = value
+    # **values passes the dict as keyword arguments: dtype=..., backend=..., ...
+    return (Mlip(model=_model(data["model"], base, check), **values), str(data["cluster"]),
+            str(data.get("launcher", DEFAULT_LAUNCHER)))
+
 
 def load_config(path, check_pseudos=True):
     """Read a YAML file and return a Config.
 
-    check_pseudos=False skips the one check on files outside the YAML (that
-    each pseudopotential exists): "XSurf plot" (cli.cmd_plot) reads only the
-    outputs, so it works on any machine, without the UPF files (user, 2026-12-17).
+    check_pseudos=False skips the checks on files outside the YAML (that each
+    pseudopotential exists; with engine mlip, that the model file exists): "XSurf
+    plot" (cli.cmd_plot) reads only the outputs, so it works on any machine,
+    without the UPF files (user, 2026-12-17).
+
+    engine (ENGINES, default "qe"; 2026-12-27, as XBulk) decides what is needed:
+    qe as below; mlip: REQUIRED_MLIP and the "mlip" section (_mlip: model and
+    cluster), no pseudopotentials, cutoff, k-points or k-point check (ecutwfc and
+    kpoints None), and the magnetism ignored: spin "none", no
+    starting_magnetization or magnetization_angles, whatever the YAML says (the
+    tags stay: they are the labels of the atoms). cluster = mlip.cluster.
+    thresholds and qe are still read: the relax thresholds and qe.control.nstep
+    are converted for the optimizer (mlip.criteria).
 
     Checks only that the needed entries are there (REQUIRED, surface.miller,
     the layer sweep, the starting and the minimum vacuum, a pseudopotential file per element, a known spin) and that
@@ -436,22 +553,39 @@ def load_config(path, check_pseudos=True):
     path = Path(path).resolve()
     base = path.parent
     data = _given(yaml.safe_load(path.read_text()))   # safe_load never runs code
-    _need(data, REQUIRED, path.name)
+    engine = data.get("engine", "qe")
+    if engine not in ENGINES:
+        raise ConfigError(f"engine: choose one of {', '.join(ENGINES)}")
+    mlip = engine == "mlip"
+    _need(data, REQUIRED_MLIP if mlip else REQUIRED, path.name)
 
     structure = _structure(data["structure"])
     # element_of: the element of each tag (ConfigError for a wrong one)
     elements = tuple(dict.fromkeys(element_of(tag) for tag, _ in structure.positions))
 
-    # pseudopotentials: one existing file per element (the file is not read)
-    pseudo_dir = _folder(data["pseudo_dir"], base)
-    pseudos = _given(data["pseudos"])
-    _need(pseudos, elements, "pseudos")
-    for element in elements:
-        if check_pseudos and not (pseudo_dir / pseudos[element]).is_file():
-            raise ConfigError(f"pseudos.{element}: file not found: {pseudo_dir / pseudos[element]}")
-
-    if data["spin"] not in SPIN:
-        raise ConfigError(f"spin: choose one of {', '.join(SPIN)}")
+    if mlip:
+        settings, cluster, launcher = _mlip(data["mlip"], base, check_pseudos)
+        pseudo_dir, pseudos, dual, spin, ecutwfc, kpoints = None, {}, None, "none", None, None
+        start, angles = {}, {}
+    else:
+        settings, cluster, launcher = None, str(data["cluster"]), DEFAULT_LAUNCHER
+        # pseudopotentials: one existing file per element (the file is not read)
+        pseudo_dir = _folder(data["pseudo_dir"], base)
+        pseudos = _given(data["pseudos"])
+        _need(pseudos, elements, "pseudos")
+        for element in elements:
+            if check_pseudos and not (pseudo_dir / pseudos[element]).is_file():
+                raise ConfigError(f"pseudos.{element}: file not found: "
+                                  f"{pseudo_dir / pseudos[element]}")
+        pseudos = {element: pseudos[element] for element in elements}
+        spin = data["spin"]
+        if spin not in SPIN:
+            raise ConfigError(f"spin: choose one of {', '.join(SPIN)}")
+        dual, ecutwfc = float(data["dual"]), float(data["ecutwfc"])
+        kpoints = tuple(int(n) for n in data["kpoints"])
+        start = _given(data.get("starting_magnetization"))
+        angles = {k: tuple(float(a) for a in v) for k, v in
+                  _given(data.get("magnetization_angles")).items()}
 
     conv = _given(data["convergence"])
     _need(conv, ("layers", "starting_vacuum", "minimum_vacuum"), "convergence")
@@ -472,14 +606,13 @@ def load_config(path, check_pseudos=True):
         structure=structure,
         prefix=str(data.get("prefix", path.stem)),
         pseudo_dir=pseudo_dir,
-        pseudos={element: pseudos[element] for element in elements},
-        dual=float(data["dual"]),
-        spin=data["spin"],
-        starting_magnetization=_given(data.get("starting_magnetization")),
-        magnetization_angles={k: tuple(float(a) for a in v) for k, v in
-                              _given(data.get("magnetization_angles")).items()},
-        ecutwfc=float(data["ecutwfc"]),
-        kpoints=tuple(int(n) for n in data["kpoints"]),
+        pseudos=pseudos,
+        dual=dual,
+        spin=spin,
+        starting_magnetization=start,
+        magnetization_angles=angles,
+        ecutwfc=ecutwfc,
+        kpoints=kpoints,
         surface=_surface(data["surface"]),
         layers=_sweep(conv["layers"], "convergence.layers", int),
         starting_vacuum=float(conv["starting_vacuum"]),
@@ -489,16 +622,20 @@ def load_config(path, check_pseudos=True):
         max_extra=int(conv.get("max_extra", DEFAULT_MAX_EXTRA)),
         thresholds=thresholds,
         qe=qe,
-        cluster=str(data["cluster"]),
+        cluster=cluster,
         max_restarts=int(data.get("max_restarts", DEFAULT_MAX_RESTARTS)),
         run_dir=_folder(data.get("run_dir", "."), base),
-        outdir=_folder(data["outdir"], base),
+        outdir=_folder(data["outdir"], base) if "outdir" in data else None,
         source=path,
+        engine=engine,
+        mlip=settings,
+        launcher=launcher,
     )
-    # The bulk grid must respect the symmetry of the lattice: the slab grids
-    # are derived from it (slab.kpoint_grids). Imported here: structure.py and
-    # kpoints.py import this module.
-    from .kpoints import check_grid
-    from .structure import build_atoms
-    check_grid(build_atoms(structure).cell.array, config.kpoints)
+    if not mlip:
+        # The bulk grid must respect the symmetry of the lattice: the slab grids
+        # are derived from it (slab.kpoint_grids). Imported here: structure.py and
+        # kpoints.py import this module.
+        from .kpoints import check_grid
+        from .structure import build_atoms
+        check_grid(build_atoms(structure).cell.array, config.kpoints)
     return config

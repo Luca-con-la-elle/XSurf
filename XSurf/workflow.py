@@ -78,6 +78,18 @@ Each calculation lives in <run folder>/<phase>/<name>/ (<name>.pwi, <name>.pwo),
 its pw.x outdir in <outdir>/<prefix>/<phase>/<name>/ (never removed);
 <name> is qe_input.calculation_name. Every event goes to the global log (log.Log).
 
+Engine mlip (config.ENGINES; 2026-12-27, as XBulk): the same walk with the
+calculations made by a machine-learning potential (mlip.py). What changes:
+  - each calculation has <name>.json / <name>.mlo (mlip.write_input,
+    mlip.read_output, which gives a parser.PwOutput as pw.x's), and its name has
+    "mlip" in place of the k-point grid (the grids are None:
+    qe_input.calculation_name); a group is ONE task of a job array per phase
+    (slurm.submit, one_task: the model loaded once), every name logged as
+    SUBMIT <job>_0; no outdir, no restarts (time_limit is never set);
+  - nothing else: bulk reference, layer sweeps, vacuum descent, supercell and
+    their rules are the same (the bulk reference has no k-point error to cancel:
+    oriented and primitive give the same eps_bulk, up to the model's precision).
+
 Records (2026-12-17, as XBulk): every complete group adds a Record (a sweep with
 its points and status; the converged slabs of the Fiorentini-Methfessel
 fit); a group with anything missing adds nothing, so the plots (plots.write)
@@ -91,7 +103,7 @@ from dataclasses import dataclass, replace
 
 import numpy as np
 
-from . import output, plots, slurm
+from . import mlip, output, plots, slurm
 from . import output as output_module      # `output` is also a pw.x output in Replay's methods
 from .convergence import converged_layers, first_failure, fit_window, next_sweep
 from .parser import read_output
@@ -276,16 +288,22 @@ class Replay:
         self.oriented = orient_config(config)
         self.bulk_atoms = oriented_bulk(self.oriented)
         primitive = build_atoms(config.structure)
-        probe = build_slab(self.oriented, surface.termination, config.layers.start,
-                           config.starting_vacuum)
-        self.grid, self.grid_super, self.bulk_grid, self.bulk_nosym = kpoint_grids(
-            primitive.cell.array, config.kpoints, probe.cell.array,
-            self.bulk_atoms.cell.array, surface.supercell)
+        self.mlip = config.engine == "mlip"    # engine mlip (module docstring)
+        if self.mlip:                          # no k-points: every grid None
+            self.grid = self.grid_super = self.bulk_grid = None
+            self.bulk_nosym = False
+        else:
+            probe = build_slab(self.oriented, surface.termination, config.layers.start,
+                               config.starting_vacuum)
+            self.grid, self.grid_super, self.bulk_grid, self.bulk_nosym = kpoint_grids(
+                primitive.cell.array, config.kpoints, probe.cell.array,
+                self.bulk_atoms.cell.array, surface.supercell)
         if surface.bulk_reference == "primitive":
             # the user's own calculation (XBulk's cell and grid, already checked
             # by config.load_config): cheap, but its k-point error does not cancel
             # with the slabs' (config.BULK_REFERENCES)
             self.bulk_atoms, self.bulk_grid, self.bulk_nosym = primitive, config.kpoints, False
+            # (engine mlip: config.kpoints is None, so the grid stays None)
         self.area = self.oriented.area
         self.calcs = {}            # (layers, height) -> Calc of a 1x1 slab, first request wins
         self.relaxed = {}          # (layers, height) -> relaxed 1x1 Atoms, in walk order
@@ -299,6 +317,17 @@ class Replay:
         """pw.x's outdir of a calculation: <outdir>/<prefix>/<phase>/<name>
         (config.Config.scratch_folder), as XBulk. Used by _submit."""
         return self.config.scratch_folder / phase / name
+
+    def output_path(self, calc):
+        """The output file of a calculation: <name>.pwo, or <name>.mlo with engine
+        mlip (mlip.OUTPUT). Used by group and _read_only."""
+        suffix = mlip.OUTPUT if self.mlip else ".pwo"
+        return self.folder / calc.phase / calc.name / f"{calc.name}{suffix}"
+
+    def read(self, path, kind):
+        """An output as a parser.PwOutput: parser.read_output for pw.x,
+        mlip.read_output for the engine mlip. Used by group and _read_only."""
+        return (mlip.read_output if self.mlip else read_output)(path, kind)
 
     def group(self, calcs, tolerate=False):
         """The outputs (parser.PwOutput) of calcs, in order, once all are good.
@@ -327,7 +356,7 @@ class Replay:
             key = (calc.phase, calc.name)
             if key in outputs:
                 continue
-            pwo = self.folder / calc.phase / calc.name / f"{calc.name}.pwo"
+            pwo = self.output_path(calc)
             submit = self.log.last_submit(prefix, calc.phase, calc.name)
             state = None if submit is None else slurm.task_state(self.states, submit[1], submit[2])
             last = self.log.last_event(prefix, calc.phase, calc.name)
@@ -336,7 +365,7 @@ class Replay:
                     self.log.write(self.config, calc.phase, calc.name, "RUNNING")
                 waiting = True
                 continue
-            output = read_output(pwo, calc.kind) if pwo.exists() else None
+            output = self.read(pwo, calc.kind) if pwo.exists() else None
             if output is not None and output.ok:
                 if last != "OK":
                     self.log.write(self.config, calc.phase, calc.name, "OK")
@@ -386,8 +415,8 @@ class Replay:
         outputs = {}
         over = output_module.results_path(self.config).exists()
         for calc in calcs:
-            pwo = self.folder / calc.phase / calc.name / f"{calc.name}.pwo"
-            output = read_output(pwo, calc.kind) if pwo.exists() else None
+            pwo = self.output_path(calc)
+            output = self.read(pwo, calc.kind) if pwo.exists() else None
             if output is not None and output.ok:
                 outputs[(calc.phase, calc.name)] = output
             elif tolerate and (over or (output is not None and not output.time_limit
@@ -414,13 +443,24 @@ class Replay:
         output becomes <name>.part<k>.pwo and their input gets
         restart_mode = 'restart' (log: "SUBMIT <job>_<task> restart <k>"). The
         others start from scratch: an old output and old parts are removed (a
-        new start, e.g. after a FAILED and a new "XSurf run")."""
+        new start, e.g. after a FAILED and a new "XSurf run").
+        Engine mlip: <name>.json (mlip.write_input: the atoms and their labels)
+        instead of the .pwi, an old .mlo removed, no outdir, no restarts; the
+        group of a phase is ONE task (slurm.submit, one_task), so every name gets
+        "SUBMIT <job>_0"."""
         phases = list(dict.fromkeys(c.phase for c in missing))
         for phase in phases:
             names, notes = [], []
             for calc in (c for c in missing if c.phase == phase):
                 folder = self.folder / phase / calc.name
                 folder.mkdir(parents=True, exist_ok=True)
+                if self.mlip:
+                    (folder / f"{calc.name}{mlip.OUTPUT}").unlink(missing_ok=True)
+                    mlip.write_input(folder / f"{calc.name}{mlip.INPUT}", self.config, calc.kind,
+                                     calc.atoms, species_labels(calc.atoms))
+                    names.append(calc.name)
+                    notes.append("")
+                    continue
                 pwo = folder / f"{calc.name}.pwo"
                 restart = (phase, calc.name) in restarts
                 if restart:
@@ -439,8 +479,10 @@ class Replay:
                              outdir=outdir, nosym=calc.nosym, restart=restart))
                 names.append(calc.name)
             job = slurm.submit(self.folder / slurm.JOB_SCRIPT, self.folder / phase,
-                               f"XS_{self.config.prefix}_{phase}", names, run=self.run)
+                               f"XS_{self.config.prefix}_{phase}", names, run=self.run,
+                               one_task=self.mlip)
             for task, (name, note) in enumerate(zip(names, notes)):
+                task = 0 if self.mlip else task          # engine mlip: one task for all
                 self.log.write(self.config, phase, name, f"SUBMIT {job}_{task}{note}")
 
     # ------------------------------------------------------------- the calculations

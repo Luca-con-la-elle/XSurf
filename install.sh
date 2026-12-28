@@ -1,7 +1,13 @@
 #!/bin/bash
 # Install XSurf as the command "XSurf", once per machine (e.g. on leonardo).
 #
-#   ./install.sh [python]
+#   ./install.sh [--mlip] [python]
+#
+# --mlip: also install what the engine mlip needs (pyproject.toml, extra mlip:
+#         mace-torch, which brings torch with CUDA, several GB; torch-dftd for
+#         the D3 of mlip.dispersion). Only on the machine where the
+#         calculations run (the cluster); again with --mlip on an existing
+#         installation adds them. As XBulk's install.sh.
 #
 # python: the interpreter for the virtual environment, version >= 3.10
 #         (default: python3). On leonardo, first "module load python/<version>"
@@ -14,6 +20,11 @@
 #   3. checks that the command also works in a new shell, without the module.
 set -e
 cd "$(dirname "$0")"
+EXTRAS="dev"
+if [ "$1" = "--mlip" ]; then
+    EXTRAS="dev,mlip"
+    shift
+fi
 PYTHON=${1:-python3}
 
 if ! "$PYTHON" -c 'import sys; sys.exit(sys.version_info < (3, 10))' 2>/dev/null; then
@@ -22,7 +33,7 @@ if ! "$PYTHON" -c 'import sys; sys.exit(sys.version_info < (3, 10))' 2>/dev/null
     exit 1
 fi
 [ -d .venv ] || "$PYTHON" -m venv .venv
-.venv/bin/pip install --quiet -e ".[dev]"
+.venv/bin/pip install --quiet -e ".[$EXTRAS]"
 
 mkdir -p "$HOME/.local/bin"
 ln -sf "$PWD/.venv/bin/XSurf" "$HOME/.local/bin/XSurf"
@@ -37,4 +48,8 @@ case ":$PATH:" in
     *":$HOME/.local/bin:"*) ;;
     *) echo "Add to ~/.bashrc:  export PATH=\"\$HOME/.local/bin:\$PATH\"  (then open a new shell)";;
 esac
+if [ "$EXTRAS" = "dev,mlip" ]; then
+    .venv/bin/python -c 'import mace, torch; print("engine mlip: mace", mace.__version__ if hasattr(mace, "__version__") else "", "torch", torch.__version__)' \
+        || echo "WARNING: mace or torch cannot be imported: the engine mlip will not work"
+fi
 echo "XSurf installed. Try:  XSurf --help   and   XSurf status"

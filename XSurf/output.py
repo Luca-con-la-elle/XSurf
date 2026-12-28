@@ -29,9 +29,16 @@ before "DONE" in the log), as in XBulk. Plain text, for a person to read:
      tolerance, thresholds, the energy and pressure of the bulk reference
      (oriented or primitive cell, surface.bulk_reference; bulk_label).
 
+Engine mlip (2026-12-27, as XBulk): the same sections, without what belongs to
+pw.x: section 1 names the model (mlip_lines, from the outputs: model_record)
+instead of the pseudopotentials and has no magnetism; section 9 gives the
+criteria of the optimizer instead of cutoff, k-points and pw.x thresholds; the
+cost is that of the mlip runs (cost_lines).
+
 The UPF files are read here and only here, for the note on dual (as XBulk).
 """
 
+import json
 import re
 import subprocess
 import time
@@ -43,6 +50,7 @@ import numpy as np
 import spglib
 
 from . import log as run_log
+from . import mlip
 from .config import by_tag, element_of, start_moments
 from .kpoints import spacings
 from .parser import run_interval
@@ -381,14 +389,20 @@ def cost_lines(config, log_path=None):
                every .pwo and .part<k>.pwo is one run): time with one running;
       compute  the sum of the pw.x runs: what the allocation pays (x the GPUs or
                cores the job script asks for).
-    The run's line: elapsed from the first RUN START. Used by text."""
+    The run's line: elapsed from the first RUN START.
+    Engine mlip: the same from the .mlo outputs (mlip.run_interval: the times
+    written by mlip.compute); the calculations of a group run one after the
+    other in one task, so there running = compute. Used by text."""
     folder = Path(config.run_folder)
     started, submits = run_log.times(config.prefix, log_path)
     phases = {}                            # phase -> [(start, end)], calculations, parts
     approximate = False
-    for pwo in folder.glob("*/*/*.pwo"):
+    engine = "mlip" if config.engine == "mlip" else "pw.x"
+    pattern, interval = (f"*/*/*{mlip.OUTPUT}", mlip.run_interval) if engine == "mlip" \
+        else ("*/*/*.pwo", run_interval)
+    for pwo in folder.glob(pattern):
         phase = pwo.parent.parent.name
-        begin, end, approx = run_interval(pwo)
+        begin, end, approx = interval(pwo)
         if begin is None:
             continue
         approximate |= approx
@@ -400,7 +414,7 @@ def cost_lines(config, log_path=None):
         return []
     order = sorted(phases, key=lambda ph: min(s for s, _ in phases[ph][0]))
     clock = lambda seconds: f"{duration(seconds):>10s}"      # noqa: E731
-    out = ["", "== Cost (time of the pw.x runs, h:mm:ss) ==",
+    out = ["", f"== Cost (time of the {engine} runs, h:mm:ss) ==",
            f"{'phase':14s} {'calcs':>5s} {'restarts':>8s} {'elapsed':>10s} {'running':>10s} "
            f"{'compute':>10s}"]
     every = []
@@ -419,7 +433,7 @@ def cost_lines(config, log_path=None):
                f"{clock((last - first).total_seconds())} {clock(_union(every))} "
                f"{clock(sum((e - s).total_seconds() for s, e in every))}")
     out.append("elapsed: first submission -> last end (queue included; the run: from RUN "
-               "START, pauses after a FAILED too); running: at least one pw.x run active; "
+               f"START, pauses after a FAILED too); running: at least one {engine} run active; "
                "compute: sum of the runs (x the resources of your job script)")
     if approximate:
         out.append("~ some run has no end stamp (killed or still running): it ends at the "
@@ -434,6 +448,47 @@ def duration(seconds):
     Used by cost_lines."""
     total = int(round(seconds))
     return f"{total // 3600}:{total % 3600 // 60:02d}:{total % 60:02d}"
+
+
+def model_record(config):
+    """What identifies the model of an engine-mlip run, as mlip.compute wrote it in
+    the outputs (mlip.model_info): its settings, the sha256 of the model file, the
+    library versions; and the devices the jobs ran on (all of them: "auto" may
+    have given cuda to a job and cpu to another). From the outputs in their
+    order of phase and name; None if none can be read. As XBulk. Used by mlip_lines."""
+    record, devices = None, []
+    for path in sorted(Path(config.run_folder).glob(f"*/*/*{mlip.OUTPUT}")):
+        try:
+            model = json.loads(path.read_text()).get("model") or {}
+        except (OSError, ValueError):
+            continue
+        record = record or model
+        if model.get("device") and model["device"] not in devices:
+            devices.append(model["device"])
+    return None if record is None else {**record, "devices": devices}
+
+
+def mlip_lines(config):
+    """Section 1 of the results file with the engine mlip: the model (path, sha256,
+    devices, versions: model_record), its settings, and how it is used: as it is
+    (its training limits are not corrected), without magnetism, the bulk of
+    "structure" to be the equilibrium of the SAME model (XBulk with the engine
+    mlip). Used by text."""
+    m = config.mlip
+    out = [f"model: {m.model}"]
+    record = model_record(config)
+    if record is not None:
+        if record.get("sha256"):
+            out.append(f"  sha256 {record['sha256']}")
+        versions = ", ".join(f"{k} {v}" for k, v in (record.get("versions") or {}).items() if v)
+        out.append(f"  devices: {', '.join(record['devices']) or '?'};  {versions}")
+    out.append(f"  backend {m.backend}, dtype {m.dtype}, device {m.device}, "
+               f"D3 dispersion {'on' if m.dispersion else 'off'}, optimizer {m.optimizer}"
+               + (f", launcher '{config.launcher}'" if config.launcher else ""))
+    out.append("  the model is used as it is (its training limits are not corrected); no "
+               "magnetism; the lattice of structure must be the equilibrium of this same "
+               "model (XBulk, engine mlip): see the pressure of the bulk reference below")
+    return out
 
 
 def plots_line(made):
@@ -464,9 +519,14 @@ def text(config, result, plots=None):
     bulk = (f"bravais {structure.bravais}: " + ", ".join(f"{k} = {v:g}" for k, v in
                                                          structure.parameters.items())
             if structure.bravais else "cell_vectors")
-    add(f"surface {tuple(surface.miller)} of the bulk {bulk};  spin: {config.spin}")
-    add("pseudopotentials: " + ", ".join(f"{e} {config.pseudos[e]}" for e in config.elements)
-        + f"  (folder {config.pseudo_dir})")
+    engine = config.engine == "mlip"
+    if engine:
+        add(f"surface {tuple(surface.miller)} of the bulk {bulk};  engine: mlip")
+        out.extend(mlip_lines(config))
+    else:
+        add(f"surface {tuple(surface.miller)} of the bulk {bulk};  spin: {config.spin}")
+        add("pseudopotentials: " + ", ".join(f"{e} {config.pseudos[e]}" for e in config.elements)
+            + f"  (folder {config.pseudo_dir})")
     if config.species != config.elements:
         add(species_line(config))
     if surface.miller_cell is not None:
@@ -501,7 +561,8 @@ def text(config, result, plots=None):
         f"plane(s), {layer_atoms:g} atom(s) in the 1x1 cell")
     if face_exchange(ideal) is None:
         add("NOTE: the two faces are NOT equivalent: sigma is the average of two different "
-            "faces; if the slab is polar, add a dipole correction (qe.system: tefield, dipfield)")
+            "faces; if the slab is polar, add a dipole correction (qe.control: tefield, dipfield; "
+            "qe.system: edir, emaxpos, eopreg)")
     groups = surface_groups(oriented)
     if len(groups) > 1:
         add(f"NOTE: {surface.miller} has {len(groups)} inequivalent terminations "
@@ -604,19 +665,22 @@ def text(config, result, plots=None):
 
     # 8. the parameters
     add("\n== Parameters ==")
-    add(f"ecutwfc = {config.ecutwfc:g} Ry, ecutrho = {config.dual * config.ecutwfc:g} Ry "
-        f"(dual = {config.dual:g}, your choice)")
-    for element in config.elements:
-        add(f"  note: {upf_note(config.pseudo_dir / config.pseudos[element])}")
-    grid = " ".join(map(str, result.grid))
-    add(f"k-points: bulk {' '.join(map(str, config.kpoints))} -> slab 1x1 {grid}"
-        + (f", supercell {' '.join(map(str, result.grid_super))}"
-           if result.rattles else "")
-        + f", {bulk_label(config)} {' '.join(map(str, result.bulk_grid))}"
-        + (" (nosym)" if result.bulk_nosym else "") + ";  no shift")
-    add("  slab spacings: " + ", ".join(f"{s:.4f}" for s in
-                                        spacings(final.relaxed.cell.array, result.grid)[:2])
-        + " 1/A")
+    if engine:
+        add("engine mlip: no cutoff, no k-points (the model needs neither)")
+    else:
+        add(f"ecutwfc = {config.ecutwfc:g} Ry, ecutrho = {config.dual * config.ecutwfc:g} Ry "
+            f"(dual = {config.dual:g}, your choice)")
+        for element in config.elements:
+            add(f"  note: {upf_note(config.pseudo_dir / config.pseudos[element])}")
+        grid = " ".join(map(str, result.grid))
+        add(f"k-points: bulk {' '.join(map(str, config.kpoints))} -> slab 1x1 {grid}"
+            + (f", supercell {' '.join(map(str, result.grid_super))}"
+               if result.rattles else "")
+            + f", {bulk_label(config)} {' '.join(map(str, result.bulk_grid))}"
+            + (" (nosym)" if result.bulk_nosym else "") + ";  no shift")
+        add("  slab spacings: " + ", ".join(f"{s:.4f}" for s in
+                                            spacings(final.relaxed.cell.array, result.grid)[:2])
+            + " 1/A")
     add(f"{bulk_label(config)}: eps = {result.eps_bulk:.6f} eV/atom, P = {result.bulk_pressure:.2f} kbar"
         "   (~0 if a is the equilibrium of these settings)")
     if config.surface.bulk_reference == "primitive":
@@ -627,10 +691,17 @@ def text(config, result, plots=None):
         f"max_extra = {config.max_extra} extra layer sweeps (each {EXTRA_LAYER_STEPS} steps "
         f"thicker, in a taller cell); starting_vacuum {config.starting_vacuum:g} A, "
         f"minimum_vacuum {config.minimum_vacuum:g} A, vacuum_step {config.vacuum_step:g} A")
-    add("pw.x thresholds: " + "; ".join(
-        f"{group}: " + ", ".join(f"{k} = {v:g}" for k, v in values.items())
-        for group, values in config.thresholds.items()))
-    if config.qe:
+    if engine:
+        c = mlip.criteria(config)
+        add(f"optimizer criteria (as a relax of pw.x): every force component <= {c['fmax']:.3g} "
+            f"eV/A (forc_conv_thr {config.thresholds['relax']['forc_conv_thr']:g} Ry/bohr), "
+            f"energy change <= {c['etot']:.3g} eV (etot_conv_thr "
+            f"{config.thresholds['relax']['etot_conv_thr']:g} Ry), at most {c['max_steps']} steps")
+    else:
+        add("pw.x thresholds: " + "; ".join(
+            f"{group}: " + ", ".join(f"{k} = {v:g}" for k, v in values.items())
+            for group, values in config.thresholds.items()))
+    if config.qe and not engine:
         add("qe settings: " + "; ".join(
             f"{namelist}: " + ", ".join(f"{k} = {v}" for k, v in values.items())
             for namelist, values in config.qe.items()))

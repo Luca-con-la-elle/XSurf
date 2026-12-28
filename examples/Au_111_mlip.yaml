@@ -1,0 +1,44 @@
+# Example: the Au(111) surface computed by a machine-learning potential (engine mlip):
+# a MACE foundation model, with the same sequence as a pw.x run (bulk reference,
+# layer sweep, vacuum descent; no cutoff, no k-points). Every entry is explained in
+# input_template.yaml; README section 6.
+#   XSurf show examples/Au_111_mlip.yaml     the slab (the same as with pw.x)
+#   XSurf run  examples/Au_111_mlip.yaml     -> run folder examples/Au_mlip/
+# The bulk must be the equilibrium of THE SAME MODEL: the XBulk run
+# XBulk/examples/Au_fcc_mlip.yaml (its results file, "structure at V0"). The model
+# file must be downloaded first, on a login node (the compute nodes have no
+# internet): see README section 6.
+engine: mlip
+prefix: Au_mlip                          # a new prefix: not the pw.x run's names
+structure:
+  bravais: fcc
+  a: 4.17                                # Angstrom: PLACEHOLDER, a0 of MACE-MPA-0 from XBulk
+  positions_crystal:
+    - [Au, 0.0, 0.0, 0.0]
+surface:
+  miller: [1, 1, 1]
+  termination: 0                         # fcc(111): one termination
+  supercell: [1, 1]                      # [2, 2]: look for reconstructions at the end
+convergence:
+  layers: {start: 3, step: 1, nstep: 8}  # 3 ... 11 layers: cheap with a model
+  starting_vacuum: 12.0                  # A, vacuum of the 11-layer slab (all slabs in its cell)
+  minimum_vacuum: 6.0                    # A, the end of the vacuum descent at N*
+  vacuum_step: 1.0
+  sigma_meV_A2: 1.0                      # meV/A^2 on sigma (the default)
+thresholds:                              # the optimizer's criteria, as pw.x's
+  relax: {etot_conv_thr: 1.0e-5, forc_conv_thr: 1.0e-4}   # Ry, Ry/bohr (= 2.6e-3 eV/A)
+mlip:
+  model: $HOME/models/mace-mpa-0-medium.model   # MACE-MPA-0, medium (PBE / PBE+U of VASP)
+  dtype: float64
+  device: auto                           # the GPU of the job
+  dispersion: false                      # as the bulk (Au_fcc_mlip): no van der Waals
+  cluster: |
+    #!/bin/bash
+    #SBATCH --account=MY_ACCOUNT
+    #SBATCH --partition=boost_usr_prod
+    #SBATCH --time=00:30:00
+    #SBATCH --nodes=1
+    #SBATCH --ntasks-per-node=1
+    #SBATCH --cpus-per-task=8
+    #SBATCH --gres=gpu:1
+    export OMP_NUM_THREADS=$SLURM_CPUS_PER_TASK

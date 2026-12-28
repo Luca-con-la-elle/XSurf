@@ -16,6 +16,8 @@ How the modules work together (PLAN.md; docs/ for the physics).
     workflow.py     the sequence of the calculations, replayed from the files and
                     the log at every beat
     daemon.py       the background process: a beat every 120 s on every active run
+    mlip.py         engine mlip (as XBulk): the calculations by a machine-learning
+                    potential (MACE through ASE), run by the jobs ("-m XSurf.mlip")
     output.py       the results file <run folder>/<prefix>_results.txt
     slurm.py        job.sh, sbatch of job arrays, squeue, scancel (from XBulk)
     log.py          the global log ~/.xsurf/xsurf.log (from XBulk)

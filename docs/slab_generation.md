@@ -254,7 +254,8 @@ All checked by tests/test_slab.py (lengths, angles, spacings, letters, kinds).
   note in the results.
 - A slab whose faces are equivalent has no dipole along n. Without the face exchange, the slab may
   be **polar** (Tasker type 3: NaCl(111), a dipole along n), with σ diverging with N: a note
-  suggests a dipole correction (`qe.system: tefield, dipfield, edir, emaxpos, eopreg`) or a
+  suggests a dipole correction (`qe.control: tefield, dipfield`; `qe.system: edir, emaxpos, eopreg`;
+  never written in the bulk reference, `qe_input.DIPOLE_KEYS`) or a
   non-stoichiometric symmetric slab with chemical potentials (out of scope). XSurf adds no dipole
   correction by default.
 

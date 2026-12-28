@@ -173,6 +173,34 @@ def test_example(write):
     assert config.surface.miller == (1, 1, 1) and config.spin == "noncollinear"
 
 
+def test_example_mlip(write):
+    """examples/Au_111_mlip.yaml (engine mlip): a valid input (the model replaced by
+    emt: no model file here)."""
+    data = yaml.safe_load((ROOT / "examples" / "Au_111_mlip.yaml").read_text())
+    data["mlip"]["model"] = "emt"
+    config = load_config(write(data, "Au_111_mlip.yaml"))
+    assert config.engine == "mlip" and config.kpoints is None and config.surface.miller == (1, 1, 1)
+
+
+def test_template_with_engine_mlip(write):
+    """The template with engine mlip and a model: a valid input whose "mlip" section
+    shows the defaults (config.MLIP_DEFAULTS), whose job script is mlip.cluster (no
+    command: XSurf adds it), and where the entries of pw.x left empty do not matter."""
+    from XSurf.config import MLIP_DEFAULTS, Mlip
+    data = yaml.safe_load((ROOT / "input_template.yaml").read_text())
+    data["structure"].update(bravais="fcc", a=4.08, positions_crystal=[["Au", 0, 0, 0]])
+    data["surface"]["miller"] = [1, 1, 1]
+    data.update(engine="mlip")
+    data["mlip"]["model"] = "emt"
+    config = load_config(write(data))
+    assert config.mlip == Mlip("emt", **{k: d for k, (d, _) in MLIP_DEFAULTS.items()})
+    assert config.launcher == "" and config.outdir is None
+    assert config.cluster == data["mlip"]["cluster"] and "XSurf.mlip" not in config.cluster
+    data["mlip"]["model"] = None
+    with pytest.raises(ConfigError, match="mlip: missing model"):
+        load_config(write(data))
+
+
 def test_bulk_reference(write):
     """surface.bulk_reference: oriented by default, primitive on request,
     anything else stops (config.BULK_REFERENCES)."""
@@ -192,3 +220,100 @@ def test_minimum_vacuum_range(write, minimum, good):
     else:
         with pytest.raises(ConfigError, match="minimum_vacuum"):
             load_config(write(data))
+
+
+# ------------------------------------------------------------------ engine mlip
+# (2026-12-27, as XBulk): the same run computed by a machine-learning potential.
+# Only structure, surface, convergence and the "mlip" section are needed; what
+# belongs to pw.x is not required and, if written, ignored; the magnetism is ignored.
+
+MLIP_CLUSTER = "#!/bin/bash\n#SBATCH --time=00:30:00\n#SBATCH --gres=gpu:1\nmodule load cuda\n"
+MLIP = {
+    "engine": "mlip",
+    "structure": BASE["structure"], "surface": BASE["surface"],
+    "convergence": BASE["convergence"],
+    "mlip": {"model": "emt", "cluster": MLIP_CLUSTER},
+}
+
+
+def test_mlip_minimal_input_and_defaults(write):
+    """Nothing of pw.x is needed; the defaults of MLIP_DEFAULTS; cluster = mlip.cluster
+    (so max_seconds comes from its --time); no cutoff, k-points, outdir or moments."""
+    from XSurf.config import MLIP_DEFAULTS, Mlip
+    config = load_config(write(MLIP))
+    assert config.engine == "mlip"
+    assert config.mlip == Mlip("emt", **{k: d for k, (d, _) in MLIP_DEFAULTS.items()})
+    assert config.cluster == MLIP_CLUSTER and config.launcher == ""
+    assert config.max_seconds == int(1800 * MAX_SECONDS_FRACTION)
+    assert config.ecutwfc is None and config.kpoints is None and config.outdir is None
+    assert (config.pseudo_dir, config.pseudos, config.dual) == (None, {}, None)
+    assert config.spin == "none" and config.starting_magnetization == {}
+    assert config.thresholds == THRESHOLDS
+
+
+def test_qe_is_the_default_engine(write):
+    config = load_config(write(BASE))
+    assert config.engine == "qe" and config.mlip is None
+
+
+def test_mlip_ignores_what_belongs_to_pw_x(write):
+    """The same file for both engines: with engine mlip the QE entries stay there (a
+    pseudopotential that does not exist, a k grid against the symmetry, a magnetic
+    start with angles) and are not used; the tags stay in the structure."""
+    data = {**BASE, **MLIP, "pseudos": {"Au": "missing.upf"}, "spin": "noncollinear",
+            "kpoints": [4, 5, 6], "starting_magnetization": {"Au": 0.5},
+            "magnetization_angles": {"Au": [90, 0]}}
+    config = load_config(write(data))
+    assert config.spin == "none" and config.starting_magnetization == {}
+    assert config.magnetization_angles == {} and config.kpoints is None
+    assert config.cluster == MLIP_CLUSTER              # not BASE's pw.x script
+    assert config.outdir is not None                   # given: read (not needed)
+    # switching back to qe is one word
+    assert load_config(write({**data, "engine": "qe", "pseudos": {"Au": "Au.upf"},
+                              "kpoints": [12, 12, 12]})).engine == "qe"
+
+
+@pytest.mark.parametrize("missing", ["structure", "surface", "convergence", "mlip"])
+def test_mlip_required_entries(write, missing):
+    data = {k: v for k, v in MLIP.items() if k != missing}
+    with pytest.raises(ConfigError, match=missing):
+        load_config(write(data))
+
+
+@pytest.mark.parametrize("missing", ["model", "cluster"])
+def test_mlip_required_inside_the_section(write, missing):
+    data = {**MLIP, "mlip": {k: v for k, v in MLIP["mlip"].items() if k != missing}}
+    with pytest.raises(ConfigError, match=f"mlip: missing {missing}"):
+        load_config(write(data))
+
+
+@pytest.mark.parametrize("key, value", [("engine", "vasp"), ("mlip.backend", "jax"),
+                                        ("mlip.dtype", "float16"), ("mlip.device", "gpu"),
+                                        ("mlip.optimizer", "lbfgs"), ("mlip.dispersion", "d3")])
+def test_mlip_choices_must_be_known(write, key, value):
+    """The entries the code branches on must be known values (as spin)."""
+    data = {**MLIP, "mlip": dict(MLIP["mlip"])}
+    if key == "engine":
+        data["engine"] = value
+    else:
+        data["mlip"][key.split(".")[1]] = value
+    with pytest.raises(ConfigError, match=key):
+        load_config(write(data))
+
+
+def test_mlip_model_file_or_name(write, tmp_path, monkeypatch):
+    """A path (with "/" or ending in .model) becomes absolute and must exist unless
+    check_pseudos=False (XSurf plot); any other text is a name for mace_mp."""
+    (tmp_path / "models").mkdir()
+    (tmp_path / "models" / "mpa.model").write_text("fake")
+    monkeypatch.setenv("MODELS", str(tmp_path / "models"))
+    for given in ("models/mpa.model", "$MODELS/mpa.model"):
+        data = {**MLIP, "mlip": {**MLIP["mlip"], "model": given}}
+        assert load_config(write(data)).mlip.model == str(tmp_path / "models" / "mpa.model")
+    missing = {**MLIP, "mlip": {**MLIP["mlip"], "model": "models/none.model"}}
+    with pytest.raises(ConfigError, match="mlip.model: file not found"):
+        load_config(write(missing))
+    assert load_config(write(missing), check_pseudos=False).mlip.model.endswith("none.model")
+    named = {**MLIP, "mlip": {**MLIP["mlip"], "model": "medium-mpa-0", "launcher": "srun"}}
+    config = load_config(write(named))
+    assert config.mlip.model == "medium-mpa-0" and config.launcher == "srun"

@@ -79,18 +79,22 @@ def cmd_show(args, run=subprocess.run):
     print(f"vacuum descent: from the vacuum of N* above to {config.minimum_vacuum:g} A by "
           f"{config.vacuum_step:g} A, in one job array; relaxes if N* is "
           + ", ".join(f"{n}: {k}" for n, k in steps.items()))
-    one, big, bulk, nosym = kpoint_grids(build_atoms(config.structure).cell.array, config.kpoints,
-                                         slab.cell.array, oriented_bulk(oriented).cell.array,
-                                         surface.supercell)
-    if surface.bulk_reference == "primitive":
-        reference = f"primitive bulk {list(config.kpoints)} (bulk_reference primitive)"
+    if config.engine == "mlip":                # no k-points (config.load_config)
+        print(f"\nengine mlip: no k-points; model {config.mlip.model}")
     else:
-        reference = f"oriented bulk {list(bulk)}" + (
-            " (nosym: the grid breaks the symmetry of its cell)" if nosym else "")
-    print(f"\nk-points from the bulk grid {list(config.kpoints)}: slab 1x1 {list(one)}, "
-          + reference)
+        one, big, bulk, nosym = kpoint_grids(build_atoms(config.structure).cell.array,
+                                             config.kpoints, slab.cell.array,
+                                             oriented_bulk(oriented).cell.array, surface.supercell)
+        if surface.bulk_reference == "primitive":
+            reference = f"primitive bulk {list(config.kpoints)} (bulk_reference primitive)"
+        else:
+            reference = f"oriented bulk {list(bulk)}" + (
+                " (nosym: the grid breaks the symmetry of its cell)" if nosym else "")
+        print(f"\nk-points from the bulk grid {list(config.kpoints)}: slab 1x1 {list(one)}, "
+              + reference)
     if surface.supercell != (1, 1):
-        print(f"supercell {surface.supercell[0]}x{surface.supercell[1]}: {list(big)}")
+        if config.engine != "mlip":
+            print(f"supercell {surface.supercell[0]}x{surface.supercell[1]}: {list(big)}")
         modes = rattle_modes(build_slab(oriented, surface.termination, layers, vacuum,
                                         surface.supercell))
         what = {("both",): "the two faces rattled as images of each other",
