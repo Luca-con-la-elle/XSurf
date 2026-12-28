@@ -341,6 +341,9 @@ gives the pressure of the bulk reference, ~0 when it is).
 ```bash
 ./install.sh --mlip              # also mace-torch (torch with CUDA: several GB; torch < 2.16)
                                  # and torch-dftd (the D3 of mlip.dispersion)
+# a GPU driver older than the CUDA of PyPI's torch ("driver ... too old", cuda False):
+# take torch from the index of its CUDA, e.g. leonardo (driver CUDA 12.2):
+TORCH_INDEX=https://download.pytorch.org/whl/cu126 ./install.sh --mlip python3.11
 mkdir -p ~/models && cd ~/models # then the model file, ON A LOGIN NODE (compute nodes: no internet)
 wget https://github.com/ACEsuit/mace-foundations/releases/download/mace_mpa_0/mace-mpa-0-medium.model
 ```

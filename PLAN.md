@@ -288,6 +288,10 @@ the same as XBulk's (`config.Mlip`, `MLIP_DEFAULTS`, `_mlip`), `mlip.py` copied 
 - Tests: `tests/test_mlip.py` (the module on Au(111) with EMT), `tests/test_mlip_run.py` (whole runs
   on the fake cluster, `conftest.FakeCluster` running the real `mlip.compute`).
 
+- **Later** (user, 2026-12-28): an automatic check of the dependencies of the engine mlip for the
+  machine (python, CUDA of the driver, TORCH_INDEX of install.sh): XBulk's PLAN.md, section 6,
+  "Open: the dependencies of the engine mlip, machine by machine"; the same for both packages.
+
 ## 5. Modules
 
 | module | origin | does |
