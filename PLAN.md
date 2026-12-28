@@ -7,12 +7,15 @@ there, and its lattice, ecutwfc, dual and k-point grid are the input here.
 Details: [docs/slab_generation.md](docs/slab_generation.md) (the slab from the Miller indices),
 [docs/surface_energy.md](docs/surface_energy.md) (σ, the fit, the relaxation analysis).
 
-Status (2026-12-27): everything up to 2026-12-21 committed (the sweep design of 2026-12-18,
-`minimum_vacuum`, σ default 1 meV/Å², tags and moments per atom, the search for reconstructions);
-none of it has run with a real pw.x yet. 2026-12-27, awaiting the user's commit: the engine mlip
-ported from XBulk (section 4b) and the dipole correction kept out of the bulk reference
-(`qe_input.DIPOLE_KEYS`, section 6). Next: the runs of TESI/prove_XSurf/NOTES_2026-12-27.md and the
-limit tests of TESI/prove_XSurf/limits, first of all `Au_111_us_v3` (does the one cell reduce the
+Status (2026-12-28): everything committed and pushed (last commit ce9c025): the sweep design of
+2026-12-18 (layer sweep in ONE cell, taller cells if no N*, vacuum descent), `minimum_vacuum`, σ
+default 1 meV/Å², tags and moments per atom, the search for reconstructions, the engine mlip
+(section 4b, backends ase and torchsim, ported from XBulk), the dipole correction kept out of the bulk
+reference (`qe_input.DIPOLE_KEYS`), fast daemon beats for mlip runs and `status` with the table of every
+run. None of the pw.x design of 2026-12-18 / 21 has run with a real pw.x yet, nor the engine mlip of
+XSurf. Next: `prove_XSurf/limits` (20 pw.x surfaces with PLACEHOLDERS to fill from the XBulk limits now
+running on leonardo, MoS2 2H / 3R first; `mlip_Au_111_emt` needs nothing) and the runs of
+TESI/prove_XSurf/NOTES_2026-12-21.md, first of all `Au_111_us_v3` (does the one cell reduce the
 oscillation of σ(N)?).
 
 ---
