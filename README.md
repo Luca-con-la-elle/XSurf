@@ -209,8 +209,9 @@ each stopped part is kept as `<name>.part<k>.pwo`, and the log says
 
 ```bash
 XSurf run Au_111.yaml            # start the run (and the daemon, if not running)
-XSurf status                     # the daemon and every active run, with its last event
-XSurf status Au_111.yaml -n 40   # the last 40 lines of the log of this run
+XSurf status                     # the daemon and, for every active run, the last 20 lines of its log
+XSurf status -n 5                # ... the last 5 lines of each
+XSurf status Au_111.yaml -n 40   # the last 40 lines of the log of this run only
 XSurf stop Au_111.yaml           # scancel its jobs; XSurf run restarts it
 XSurf plot Au_111.yaml           # the plots of what is complete so far (see section 5)
 XSurf plot Au_111/               # the same from the run folder alone (any machine)
@@ -218,8 +219,8 @@ XSurf daemon status | start | stop
 ```
 
 As in XBulk, every command ends at once and the **daemon** (one per user, on the login node, a
-beat every 2 minutes) does the work. It keeps no memory of its own: if it stops, start it again
-and it goes on.
+beat every 2 minutes; every 15 seconds for the runs of the engine mlip while one is active)
+does the work. It keeps no memory of its own: if it stops, start it again and it goes on.
 
 Each beat runs in a **child process** (`XSurf daemon beat`): the login nodes of leonardo kill
 any process after 600 s of CPU time (`ulimit -t`), and a daemon that did the beats itself

@@ -292,6 +292,16 @@ the same as XBulk's (`config.Mlip`, `MLIP_DEFAULTS`, `_mlip`), `mlip.py` copied 
   machine (python, CUDA of the driver, TORCH_INDEX of install.sh): XBulk's PLAN.md, section 6,
   "Open: the dependencies of the engine mlip, machine by machine"; the same for both packages.
 
+- **2026-12-28: fast beats for the engine mlip and the tables of `status`** (user, 2026-12-28; XBulk and XSurf):
+  `mlip_Au_emt` on leonardo took 10 minutes for 1 s of computing (5 phases x one beat of 120 s).
+  ONE daemon with two rhythms (`daemon.FAST_INTERVAL` = 15 s): the child of a beat prints
+  `daemon.MLIP_MARK` when some active run has engine mlip (`daemon.mlip_runs`, only the "engine"
+  of each YAML), then `daemon.serve` beats again after 15 s with `daemon beat --mlip-only`, a full
+  beat still every `interval`. A second daemon (the user's first idea) was not used: two
+  processes could advance the same run at once and submit a group twice (the log is the only
+  lock). `status` without a file prints, for every active run, the last `-n` (20) lines of its
+  log, the table that `status <file>` gave for one run (`cli.run_lines`), then the warnings.
+
 ## 5. Modules
 
 | module | origin | does |

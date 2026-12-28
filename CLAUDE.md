@@ -107,6 +107,9 @@ its modules copied and adapted (do not import from XBulk, do not change XBulk fr
   tests/test_mlip.py, tests/test_mlip_run.py); the dipole correction never reaches the bulk reference
   (`qe_input.DIPOLE_KEYS`; tefield / dipfield belong to qe.control, the template said qe.system);
   extra `mlip` in pyproject, `install.sh --mlip`. Awaiting the user's commit.
+- 2026-12-28 (user): fast beats every 15 s while an mlip run is active (`daemon.FAST_INTERVAL`,
+  `daemon.mlip_runs`, one daemon), `status` prints the log table of every active run; `install.sh`
+  TORCH_INDEX (leonardo: CUDA 12.2 driver, cu126). As XBulk.
 - **Next session: read TESI/prove_XSurf/NOTES_2026-12-27.md** (state, decisions, cluster runs to do, open points).
   Nothing of 2026-12-18 / 21 / 27 has run with a real pw.x (or MACE) yet; limit tests in TESI/prove_XSurf/limits.
 - Jobs: 1 GPU, 8 CPUs, `pw.x -nk 1`, 2 hours (the user's practice): restarts do the rest.
