@@ -56,6 +56,8 @@ PRESSURE = re.compile(rf"P=\s*({NUMBER})")
 # "unit-cell volume = 115.3364 (a.u.)^3" (XBulk also read the volumes of a vc-relax)
 # "new unit-cell volume = 115.33640 a.u.^3 ( 17.09107 Ang^3 )" at each step
 VOLUME = re.compile(rf"unit-cell volume\s*=\s*({NUMBER})\s*\(?a\.u\.\)?\^3")
+# The energy of one scf iteration (no "!" in front)
+ITERATION_ENERGY = re.compile(rf"^\s+total energy\s*=\s*({NUMBER})\s*Ry", re.M)
 ATOMS = re.compile(r"number of atoms/cell\s*=\s*(\d+)")
 KPOINTS = re.compile(r"number of k points\s*=\s*(\d+)")
 CUTOFF = re.compile(rf"kinetic-energy cutoff\s*=\s*({NUMBER})\s*Ry")
@@ -158,6 +160,10 @@ class PwOutput:
                                    # output.changed_order and output.site_lines
     scf_detail: str | None = None  # why the failed scf failed (scf_diagnosis), or None
     relax_detail: str | None = None  # why the bfgs did not converge (relax_diagnosis), or None
+    failed_scf_energies: tuple = ()  # eV, one per iteration of the scf that did not converge
+                                   # (diagnosis.scf_lines); () if every scf converged
+    gradients: tuple = ()          # Ry/bohr, the "Gradient error" of every bfgs step (the largest
+                                   # force left; diagnosis.relax_lines)
     started: datetime | None = None  # pw.x's start stamp (output.cost_lines)
     ended: datetime | None = None  # pw.x's end stamp; None if it was killed
     engine: str = "pw.x"           # who computed it: "pw.x", or "mlip" when made by
@@ -317,6 +323,16 @@ def _site_moments(text, n_atoms):
     return tuple(m for _, m in found)
 
 
+def _failed_scf(text):
+    """(start, end, match of NOT_CONVERGED) of the last scf that did not converge,
+    in the text; None if every scf converged. Used by scf_diagnosis, parse_text."""
+    failures = list(NOT_CONVERGED.finditer(text))
+    if not failures:
+        return None
+    end = failures[-1].start()
+    return max(text.rfind(SCF_START, 0, end), 0), end, failures[-1]
+
+
 def scf_diagnosis(text):
     """Why the last scf that did not converge failed, in one line, or None if
     every scf converged (2026-12-16: "an scf did not converge" alone did not
@@ -329,12 +345,10 @@ def scf_diagnosis(text):
       was stagnating (the second half of the iterations no 10x better than the
       first: a floor) or still improving (more iterations, a better mixing).
     Used by parse_text (PwOutput.scf_detail, in PwOutput.problems)."""
-    failures = list(NOT_CONVERGED.finditer(text))
-    if not failures:
+    failed = _failed_scf(text)
+    if failed is None:
         return None
-    failure = failures[-1]
-    end = failure.start()
-    begin = max(text.rfind(SCF_START, 0, end), 0)
+    begin, end, failure = failed
     accuracies = [float(a.replace("D", "E")) for a in ACCURACY.findall(text, begin, end)]
     start = _last(START_THRESHOLD, text[:end])
     lowered = _last(NEW_THRESHOLD, text[:end])
@@ -404,6 +418,7 @@ def parse_text(text, calculation="scf"):
     error = ERROR.search(text)
     volume = _last(VOLUME, text)
     moments = MAGNETIZATION.findall(text)
+    failed = _failed_scf(text)
     return PwOutput(
         calculation=calculation,
         finished=JOB_DONE in text,
@@ -428,6 +443,10 @@ def parse_text(text, calculation="scf"):
         scf_detail=scf_diagnosis(text),
         relax_detail=None if calculation == "scf" or BFGS_CONVERGED in text
         else relax_diagnosis(text),
+        failed_scf_energies=() if failed is None else tuple(
+            float(e.replace("D", "E")) * Ry
+            for e in ITERATION_ENERGY.findall(text, failed[0], failed[1])),
+        gradients=tuple(float(g.replace("D", "E")) for g in GRADIENT_ERROR.findall(text)),
         started=_stamp(*start.groups()) if (start := STARTED.search(text)) else None,
         ended=_stamp(end[2], end[1]) if (end := ENDED.search(text)) else None,
     )

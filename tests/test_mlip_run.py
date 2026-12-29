@@ -10,6 +10,7 @@ and does not change with the vacuum beyond its cutoff (~5 A): the run must find
 N* in the first sweep and pass every vacuum down to minimum_vacuum.
 """
 
+import re
 import pytest
 import yaml
 
@@ -53,16 +54,16 @@ def phases(config):
 
 
 def test_run_reaches_done(make_mlip, cluster):
-    """The same phases as pw.x; names with "mlip" in place of the grid; sigma of
+    """The same phases as pw.x; the same names; sigma of
     EMT's Au(111) (~0.03-0.04 eV/A^2) converged in the first sweep."""
     config = make_mlip()
     status, result, beats = run_to_end(config, cluster, model=None)
     assert status == "done", result
     folders = phases(config)
     assert list(folders) == ["0_bulk", "1_layers_p1", "2_vacuum"]
-    assert folders["0_bulk"] == ["Au_111_bulk_mlip"]
+    assert folders["0_bulk"] == ["oriented"]
     assert len(folders["1_layers_p1"]) == 6
-    assert all(name.endswith("_1x1_mlip_relax") for name in folders["1_layers_p1"])
+    assert all(re.fullmatch(r"N_\d+_c_[\d.]+", name) for name in folders["1_layers_p1"])
     assert result.sweeps == 1 and 3 <= result.layers <= 5
     assert (result.grid, result.grid_super, result.bulk_grid) == (None, None, None)
     assert 0.02 < result.final.sigma < 0.06
@@ -96,7 +97,7 @@ def test_supercell_finds_no_reconstruction(make_mlip, cluster):
     status, result, _ = run_to_end(config, cluster, model=None)
     assert status == "done", result
     assert len(phases(config)["3_super"]) == 2
-    assert all("_2x2_r" in name and name.endswith("_mlip_relax")
+    assert all(re.search(r"_2x2_r\d+", name)
                for name in phases(config)["3_super"])
     assert all(abs(r.delta) < config.sigma_tol for r in result.rattles)
     assert "RECONSTRUCTION" not in results_path(config).read_text()

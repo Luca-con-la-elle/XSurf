@@ -188,7 +188,7 @@ slope - eps_bulk: +0.400 meV/atom -> sigma drifts by +0.027 meV/A^2 per layer
 ```
 
 `XSurf show` prints the grid of the chosen reference. The two calculations have different names
-(`..._bulk_k_<grid>` / `..._bulk_primitive_k_<grid>`) and the slabs do not depend on the
+(`oriented` / `primitive`) and the slabs do not depend on the
 reference: changing it and running `XSurf run` again with the **same prefix** computes only
 the new reference and writes the results again with it. To compare the two, keep a copy of
 the first results file. Details: [docs/surface_energy.md](docs/surface_energy.md), section 2.
@@ -240,7 +240,9 @@ Automatic restart: **not possible on leonardo**, where `crontab` and `scrontab` 
 */10 * * * * bash -lc "$HOME/.local/bin/XSurf daemon start"
 ```
 
-A calculation that fails stops the run (`FAILED ...` in the log): look at its `.pwo` and
+A calculation that fails stops the run (`FAILED ...` in the log) when the calculations of the same
+group still in the queue have ended; nothing else is submitted meanwhile. XSurf then writes
+**`<prefix>_failed.txt`** (section 5) and changes nothing by itself: read it, look at the `.pwo` and
 `slurm-<job>_<task>.out`, fix what is needed, then `XSurf run` again (good calculations kept,
 each calculation submitted from scratch at most 11 times). A relax stopped more
 than `max_restarts` times also stops the run; `XSurf run` again goes on restarting it from
@@ -283,6 +285,20 @@ output, the line of `slurm-<job>_<task>.out` that says why (time limit, memory, 
   - where the plots are, and the **cost**: per phase and for the run, *elapsed* (first
     submission → last end, queue included), *running* (at least one pw.x run active: parallel
     runs counted once) and *compute* (sum of the pw.x runs, × the resources of your job script).
+- **the failure**, if the run stops: `<run_dir>/<prefix>/<prefix>_failed.txt` instead of the results
+  (removed by the next `XSurf run`): the cause; the diagnosis of each calculation that failed; the
+  settings; everything completed (bulk reference, σ(N) and fit of every sweep, vacuum descent,
+  energy of every good calculation); the cost. If only the supercell failed (every rattle), all the
+  results of the 1x1 slab are there. The diagnosis takes the **last quarter** (at least 4 values)
+  of the iterations of the scf, or of the bfgs steps of a relax: the *mean*; *std*, the standard
+  deviation; the *drift*, mean of the second half of that window minus mean of the first half. A
+  drift smaller than std: the value swings around a fixed mean (a noise floor, more iterations do
+  not help); larger: the mean itself is still moving. Energies in meV/atom and in meV/Å² of surface
+  energy (divided by 2A), compared with the tolerance on σ; for a relax also the largest force left,
+  against `forc_conv_thr` (engine mlip: the energy only). Failures that do not stop the run (a
+  vacuum after the loss, a single rattle) are in the results file, as before.
+- **spin and pseudopotentials**, always, in both files: nr or sr go with spin `none` / `collinear`,
+  fr with `noncollinear`; a NOTE if yours do not (XSurf only says it).
 - **the plots**: `<run_dir>/<prefix>/plots/<prefix>_<phase>_<what>.pdf`: `sigma_vs_N` and
   `sigma_vs_vacuum` (σ of every relaxed slab, the chosen point, the bands of the two references
   of the rule ± tolerance; one set per layer sweep), `d_vs_N` and
@@ -308,17 +324,23 @@ job.sh
 0_bulk/                          the bulk reference (scf): oriented or primitive cell
 1_layers_p1/ 1_layers_p2/ ...    the layer sweeps (p2, p3, ...: the extra ones, taller cells)
 2_vacuum/                        the vacuum descent
-3_super/                         the rattled supercells (..._2x2_r<k>[_top|_bottom]_...)
+3_super/                         the rattled supercells (..._2x2_r<k>[_top|_bottom])
 <phase>/<name>/<name>.pwi, .pwo  one folder per calculation
 plots/                           the plots (XSurf plot)
-<prefix>_results.txt
+<prefix>_results.txt             or <prefix>_failed.txt
 <prefix>.log                     the log of this run
 ```
 
 A slab is computed once: a later phase that needs it (e.g. the largest vacuum of the descent,
-the slab N* of the layer sweep) uses the one already there. Names:
-`Au_111_t0_N_7_c_26.1335_1x1_k_16_16_1_relax` (prefix, surface, termination, layers, height c
-of the cell, supercell, grid). Use a new `prefix` for a new run.
+the slab N* of the layer sweep) uses the one already there. The name of a calculation (its folder,
+its files, pw.x's `prefix`) says only what changes inside a run: `oriented` / `primitive` (the bulk
+reference), `N_7_c_26.1335` (layers, height c of the cell in Å: **not** the vacuum),
+`N_7_c_26.1335_2x2_r1` (a rattled supercell; `_top` / `_bottom` when one face at a time is rattled).
+Short because pw.x cuts its paths at 256 characters: keep `outdir` and `prefix` short too.
+**Use a new `prefix` for a new or changed input** (Miller indices, termination, grids, cutoffs,
+spin, ...): a good calculation with the same name is kept as it is, and XSurf does not check that
+its input was the same. Runs made before 2026-12-29 have longer names: this version does not
+recognise them (`XSurf plot` on them needs commit `1bba78b`).
 pw.x's own files are in `<outdir>/<prefix>/<phase>/<name>/`, never removed by XSurf.
 
 ## 6. Engine mlip: a machine-learning potential
@@ -384,7 +406,7 @@ Example: [examples/Au_111_mlip.yaml](examples/Au_111_mlip.yaml).
 
 | | pw.x | engine mlip |
 |---|---|---|
-| names | `Au_111_t0_N_7_c_26.1335_1x1_k_16_16_1_relax` | `Au_111_t0_N_7_c_26.1335_1x1_mlip_relax` |
+| names | `oriented`, `N_7_c_26.1335` | the same |
 | files of a calculation | `<name>.pwi`, `<name>.pwo` | `<name>.json`, `<name>.mlo` |
 | k-points | from the bulk grid | none: `bulk_reference` oriented and primitive give the same ε_bulk |
 | a job | one task per calculation | one task per group (the model loaded once) |

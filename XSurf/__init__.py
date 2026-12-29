@@ -9,7 +9,7 @@ How the modules work together (PLAN.md; docs/ for the physics).
                     k-point grids, and the checks on the result (check_slab)
       -> structure.py   build_atoms: the bulk primitive cell (lattice.py) + atoms
       -> kpoints.py     check_grid: a grid respects the lattice symmetry
-    qe_input.py     pw_input: the pw.x input text (ASE), calculation_name
+    qe_input.py     pw_input: the pw.x input text (ASE), slab_name
     parser.py       read_output: energies (first and last), positions, health
     convergence.py  the convergence rule of the sweeps (as XBulk, any quantities)
     surface.py      surface energies (direct, Boettger, fit), relaxation analysis
@@ -18,7 +18,8 @@ How the modules work together (PLAN.md; docs/ for the physics).
     daemon.py       the background process: a beat every 120 s on every active run
     mlip.py         engine mlip (as XBulk): the calculations by a machine-learning
                     potential (MACE through ASE), run by the jobs ("-m XSurf.mlip")
-    output.py       the results file <run folder>/<prefix>_results.txt
+    output.py       the results file <run folder>/<prefix>_results.txt, or <prefix>_failed.txt
+    diagnosis.py    why a calculation failed: statistics of its last iterations
     slurm.py        job.sh, sbatch of job arrays, squeue, scancel (from XBulk)
     log.py          the global log ~/.xsurf/xsurf.log (from XBulk)
     cli.py          the XSurf command: show, run, stop, status, daemon

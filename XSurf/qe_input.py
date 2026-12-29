@@ -10,8 +10,8 @@ slabs are symmetric; a note in the results otherwise): add it in the "qe"
 section (tefield, dipfield, edir, emaxpos, eopreg) if needed; it goes to the
 slabs only, never to the bulk reference (DIPOLE_KEYS).
 
-pw_input writes the text, calculation_name gives the name used as pw.x prefix
-and as name of the folder and of the .pwi / .pwo files (workflow.Replay).
+pw_input writes the text; slab_name gives the name of a slab: pw.x prefix, folder
+and .pwi / .pwo files (workflow.Calc.name).
 """
 
 import io
@@ -73,46 +73,26 @@ ONLY_FOR = {"ions": ("relax",)}
 DIPOLE_KEYS = ("tefield", "dipfield", "edir", "emaxpos", "eopreg", "eamp")
 
 
-def miller_text(hkl):
-    """(1, -1, 0) -> "1m10": the indices in a name of a folder (a minus sign
-    would be read as an option by some commands). Used by calculation_name."""
-    return "".join(str(i) if i >= 0 else f"m{-i}" for i in hkl)
+def slab_name(layers, height, supercell=(1, 1), rattled=None):
+    """Name of the relax of a slab: folder, files and pw.x prefix (workflow.Calc.name),
+    e.g. "N_7_c_31.7840"; a rattled supercell "N_7_c_31.7840_2x2_r1" (rattle 1), with
+    "_top" / "_bottom" when one face is rattled: rattled = (number, face),
+    slab.rattle_modes. The bulk reference is named "oriented" / "primitive"
+    (surface.bulk_reference). The same for both engines.
 
-
-def calculation_name(config, calculation, kpoints, layers=None, height=None, supercell=(1, 1),
-                     rattled=None):
-    """Name of one calculation: pw.x prefix, folder and file names
-    (workflow.Replay.calc, workflow.Replay.bulk). It contains what changes from one calculation to the next
-    in a run:
-      slab:  <prefix>_<hkl>_t<termination>_N_<layers>_c_<height>_<s1>x<s2>_k_<grid>_relax
-      bulk:  <prefix>_<hkl>_bulk_k_<grid>             (surface.bulk_reference oriented)
-             <prefix>_<hkl>_bulk_primitive_k_<grid>   (surface.bulk_reference primitive)
-      supercell: ..._<s1>x<s2>_r<k>_k_<grid>_relax   (rattle k; ..._r<k>_top / _bottom when one
-                 face is rattled: rattled = (k, face), slab.rattle_modes)
-    kpoints None (engine mlip, mlip.calculation_name): "mlip" in place of
-    "k_<grid>", e.g. "Au_111_t0_N_7_c_31.7840_1x1_mlip_relax", "Au_111_bulk_mlip".
-    e.g. "Au_111_t0_N_7_c_31.7840_1x1_k_16_16_1_relax". A slab is named by the
-    HEIGHT of its cell (Angstrom, 4 decimals), not by its vacuum (user's design of
-    2026-12-18): every slab of a layer sweep is in the same cell, so the vacuum of
-    the thin ones is not a round number, while the height is the same for all of
-    them; the same N in two cells (an extra sweep, the vacuum descent) has two
-    names. ecutwfc, positions, spin and "qe" are the same for the whole run (a new
-    input needs a new prefix)."""
-    if calculation not in CALCULATIONS:
-        raise ValueError(f"calculation must be one of {CALCULATIONS}, got {calculation!r}")
-    surface = config.surface
-    grid = "mlip" if kpoints is None else "k_" + "_".join(str(n) for n in kpoints)
-    start = f"{config.prefix}_{miller_text(surface.miller)}"
-    if layers is None:
-        kind = "_primitive" if surface.bulk_reference == "primitive" else ""
-        return f"{start}_bulk{kind}_{grid}"
-    s1, s2 = supercell
-    which = ""
+    Short (user, 2026-12-29, as XBulk): the phase folder already says the phase, and pw.x
+    cuts its paths at 256 characters. HEIGHT of the cell (Angstrom, 4 decimals), not
+    vacuum (user's design of 2026-12-18): the same for every slab of a layer sweep. It
+    stays in the name so that a longer sweep with the same prefix, in a taller cell,
+    never takes the slabs of the old cell. Everything else (surface, termination,
+    k-points, cutoff, spin, "qe", model) is the same for the whole run: a changed input
+    needs a new prefix (the user's care: nothing is checked).
+    Used by workflow.Replay.calc and reconstruction."""
+    name = f"N_{layers}_c_{height:.4f}"
     if rattled is not None:
         number, face = rattled
-        which = f"_r{number}" + ("" if face == "both" else f"_{face}")
-    return (f"{start}_t{surface.termination}_N_{layers}_c_{height:.4f}_{s1}x{s2}{which}_{grid}"
-            f"_{calculation}")
+        name += f"_{supercell[0]}x{supercell[1]}_r{number}" + ("" if face == "both" else f"_{face}")
+    return name
 
 
 def _settings(config, calculation, prefix, outdir, nosym, restart=False):
@@ -231,7 +211,7 @@ def pw_input(config, atoms, kpoints, calculation, prefix, outdir="./tmp", nosym=
                  (slab.oriented_bulk), ASE Atoms in Angstrom
     kpoints:     (n1, n2, n3), from slab.kpoint_grids
     calculation: "scf" or "relax"
-    prefix:      pw.x prefix (calculation_name)
+    prefix:      pw.x prefix (workflow.Calc.name)
     outdir:      pw.x's outdir (workflow.Replay.outdir: the calculation's folder in the user's outdir)
     nosym:       the fourth result of slab.kpoint_grids, for the oriented bulk
     restart:     restart_mode = 'restart': pw.x goes on from the files it left in

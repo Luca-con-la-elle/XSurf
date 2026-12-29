@@ -60,7 +60,7 @@ model, the same model and the same physics either way):
             cutoff (d3_torchsim): the same energies (to 1e-6 meV/atom). Not
             with the model emt (an ASE calculator): an error.
 
-Who uses this module: workflow.Replay (calculation_name, write_input, read_output,
+Who uses this module: workflow.Replay (write_input, read_output,
 OUTPUT), the job through "python -m XSurf.mlip" (main), output.cost_lines
 (run_interval), output.model_record (OUTPUT) and output.mlip_lines (criteria).
 Tests: tests/test_mlip.py, tests/test_mlip_run.py (with ASE's EMT instead of a
@@ -83,7 +83,7 @@ from ase.units import GPa, Bohr, Ry
 
 from .config import EMT_MODEL
 from .parser import PwOutput
-from .qe_input import CALCULATIONS, DEFAULTS, calculation_name as qe_name
+from .qe_input import CALCULATIONS, DEFAULTS
 
 INPUT = ".json"                 # suffix of the input of a calculation
 OUTPUT = ".mlo"                 # suffix of its output ("ML output", JSON)
@@ -96,22 +96,7 @@ FORCE = Ry / Bohr               # Ry/bohr -> eV/A (25.711)
 OPTIMIZERS = ("bfgs", "fire")
 
 
-# ------------------------------------------------------------------ names, inputs
-
-def calculation_name(config, calculation, layers=None, height=None, supercell=(1, 1),
-                     rattled=None):
-    """Name of one calculation of the engine mlip: folder and file names, as
-    qe_input.calculation_name for pw.x (the same arguments, without the k-point
-    grid: there is none), with "mlip" in place of "k_<grid>":
-      slab:  <prefix>_<hkl>_t<termination>_N_<layers>_c_<height>_<s1>x<s2>_mlip_relax
-      bulk:  <prefix>_<hkl>_bulk_mlip  (or _bulk_primitive_mlip)
-    The model and its settings are not in the name: they are the same for the
-    whole run (a new model needs a new prefix, as any change of qe with pw.x).
-    workflow.Replay gets the same names from qe_input.calculation_name directly
-    (its grids are None with the engine mlip); this is the name in one call, for
-    the tests and for anyone who looks for the folder of a calculation."""
-    return qe_name(config, calculation, None, layers, height, supercell, rattled)
-
+# ------------------------------------------------------------------ inputs
 
 def criteria(config):
     """The convergence criteria of a relax, from the user's thresholds (the same

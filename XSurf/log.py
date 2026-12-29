@@ -12,7 +12,7 @@ messages of the daemon itself (Log.note) and the ERROR of a run whose YAML
 cannot be read (no run folder known) go only to the global log.
 One line per event:
 
-    2026-12-15 10:00:00 | Au | Au | Au.upf | 1_layers | Au_111_t0_N_3_vac_12_1x1_k_16_16_1_relax | SUBMIT 1000_0
+    2026-12-15 10:00:00 | Au | Au | Au.upf | 1_layers | N_3_c_18.7112 | SUBMIT 1000_0
     time                | prefix | elements | pseudopotentials | phase | point | event
     (engine mlip: "mlip:<model>" instead of the pseudopotentials, potentials)
 

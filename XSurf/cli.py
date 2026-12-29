@@ -41,7 +41,7 @@ from pathlib import Path
 
 from ase.io import write
 
-from . import daemon, plots, slurm, workflow
+from . import daemon, output, plots, slurm, workflow
 from .config import ConfigError, load_config
 from .log import NO_POINT, SEPARATOR, Log
 from .slab import build_slab, kpoint_grids, orient_config, oriented_bulk, rattle_modes, report
@@ -118,6 +118,7 @@ def cmd_run(args, run=subprocess.run):
     # the input as used, next to the calculations: "XSurf plot <run folder>" reads
     # it on any machine (user, 2026-12-17); rewritten at every start
     input_copy(config).write_text(Path(config.source).read_text())
+    output.failed_path(config).unlink(missing_ok=True)      # of the previous start
     Log().run_event(config, f"RUN START {config.source}")
     started = daemon.start()
     print(f"{config.prefix}: started, folder {config.run_folder}")

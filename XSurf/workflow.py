@@ -76,14 +76,13 @@ density and wavefunctions in outdir.
 
 Each calculation lives in <run folder>/<phase>/<name>/ (<name>.pwi, <name>.pwo),
 its pw.x outdir in <outdir>/<prefix>/<phase>/<name>/ (never removed);
-<name> is qe_input.calculation_name. Every event goes to the global log (log.Log).
+<name> is Calc.name. Every event goes to the global log (log.Log).
 
 Engine mlip (config.ENGINES; 2026-12-27, as XBulk): the same walk with the
 calculations made by a machine-learning potential (mlip.py). What changes:
   - each calculation has <name>.json / <name>.mlo (mlip.write_input,
-    mlip.read_output, which gives a parser.PwOutput as pw.x's), and its name has
-    "mlip" in place of the k-point grid (the grids are None:
-    qe_input.calculation_name); a group is ONE task of a job array per phase
+    mlip.read_output, which gives a parser.PwOutput as pw.x's), the same
+    names (the k-point grids are None); a group is ONE task of a job array per phase
     (slurm.submit, one_task: the model loaded once), every name logged as
     SUBMIT <job>_0; no outdir, no restarts (time_limit is never set);
   - nothing else: bulk reference, layer sweeps, vacuum descent, supercell and
@@ -107,7 +106,7 @@ from . import mlip, output, plots, slurm
 from . import output as output_module      # `output` is also a pw.x output in Replay's methods
 from .convergence import converged_layers, first_failure, fit_window, next_sweep
 from .parser import read_output
-from .qe_input import calculation_name, pw_input
+from .qe_input import pw_input, slab_name
 from .slab import (RATTLE_SEED, build_slab, kpoint_grids, orient_config, oriented_bulk, rattle,
                    rattle_modes, repeat)
 from .structure import build_atoms, labels as species_labels
@@ -155,12 +154,28 @@ class Wait(Exception):
 
 class Failed(Exception):
     """The run cannot go on: a calculation failed, a sweep did not converge.
-    The message goes to the log ("FAILED <why>")."""
+    The message goes to the log ("FAILED <why>"); the rest to <prefix>_failed.txt
+    (output.failed_text). failures: the Failure of every calculation that failed."""
+
+    def __init__(self, message, failures=()):
+        super().__init__(message)
+        self.failures = tuple(failures)
+
+
+@dataclass(frozen=True)
+class Failure:
+    """One calculation that failed (Replay.group)."""
+    phase: str
+    name: str
+    output: object                 # parser.PwOutput, or None: no output at all
+    why: str
+    area: float | None             # A^2, surface of the cell of a slab; None for the bulk
 
 
 @dataclass(frozen=True)
 class Calc:
-    """One calculation: phase folder, name (qe_input.calculation_name), kind
+    """One calculation: phase folder, name (qe_input.slab_name; the
+    bulk: surface.bulk_reference), kind
     ("scf" or "relax"), the starting atoms (ASE Atoms), the k-point grid; for a
     slab also its layers, the height of its cell, its vacuum (height minus the
     thickness of the starting atoms) and supercell; nosym for the oriented bulk."""
@@ -310,6 +325,10 @@ class Replay:
         self.thick = {}            # layers -> thickness of the ideal slab (ideal_thickness)
         self.eps = None            # eV per atom, set by bulk()
         self.failures = {}         # (phase, name) -> why, the failures tolerated by group
+        self.failed = {}           # (phase, name) -> Failure, the same (not in a dry replay)
+        self.outputs = {}          # (phase, name) -> PwOutput of every good calculation read
+        self.bulk_pressure = None  # kbar, set by bulk()
+        self.unreconstructed = None    # Result without the supercell, once V* is found
 
     # ----------------------------------------------------- one group of calculations
 
@@ -335,26 +354,33 @@ class Replay:
         MAX_SUBMISSIONS submissions), with each calculation in its own phase
         folder: the missing ones are submitted as one job array per phase.
         A calculation stopped by max_seconds is restarted (module docstring).
-        A failed one stops the run (Failed) at once; with tolerate=True (only the
-        vacuum descent; user, 2026-12-21) its output is None instead, the reason in
-        self.failures and in the log (FAILED, as always), and the caller decides
-        when the WHOLE group has ended."""
+        A failed one stops the run (Failed): nothing else is submitted, and the run
+        stops when the others of the group have left the queue (user, 2026-12-29: they run
+        anyway, and <prefix>_failed.txt has them all). With tolerate=True (the vacuum
+        descent and the rattles; user, 2026-12-21) its output is None instead, the
+        reason in self.failures (self.failed) and in the log (FAILED, as always), and
+        the caller decides when the WHOLE group has ended."""
         if self.dry:
             return self._read_only(calcs, tolerate)
         prefix = self.config.prefix
-        outputs, missing, waiting = {}, [], False
+        outputs, missing, failures, waiting = {}, [], {}, False
         restarts = set()                   # keys of the calculations to restart
 
-        def failed(key, why):
-            """One calculation cannot give its result: stop the run, or note it."""
-            if not tolerate:
-                raise Failed(f"{key[0]}/{key[1]}: {why}")
-            outputs[key] = None
-            self.failures[key] = why
+        def failed(calc, output, why):
+            """One calculation cannot give its result: noted, tolerated or not."""
+            key = (calc.phase, calc.name)
+            s1, s2 = calc.supercell
+            area = None if calc.kind == "scf" else self.area * s1 * s2
+            failure = Failure(*key, output, why, area)
+            if tolerate:
+                outputs[key] = None
+                self.failures[key], self.failed[key] = why, failure
+            else:
+                failures[key] = failure
 
         for calc in calcs:
             key = (calc.phase, calc.name)
-            if key in outputs:
+            if key in outputs or key in failures:
                 continue
             pwo = self.output_path(calc)
             submit = self.log.last_submit(prefix, calc.phase, calc.name)
@@ -376,14 +402,14 @@ class Replay:
                     why = f"stopped by max_seconds after {done} restarts (max_restarts)"
                     if not (last or "").startswith("FAILED"):
                         self.log.write(self.config, calc.phase, calc.name, f"FAILED {why}")
-                    failed(key, why)
+                    failed(calc, output, why)
                     continue
                 restarts.add(key)
                 missing.append(calc)
             elif submit is None or submit[0] < self.log.last_start(prefix):
                 times = self.log.submissions(prefix, calc.phase, calc.name)
                 if times >= MAX_SUBMISSIONS:
-                    failed(key, f"submitted {times} times (at most {MAX_SUBMISSIONS})")
+                    failed(calc, output, f"submitted {times} times (at most {MAX_SUBMISSIONS})")
                     continue
                 if all((c.phase, c.name) != key for c in missing):
                     missing.append(calc)
@@ -397,7 +423,15 @@ class Replay:
                         why += f"; slurm: {said}"
                 if not (last or "").startswith("FAILED"):
                     self.log.write(self.config, calc.phase, calc.name, f"FAILED {why}")
-                failed(key, why)
+                failed(calc, output, why)
+        self.outputs.update({key: o for key, o in outputs.items() if o is not None})
+        if failures:
+            if waiting:
+                raise Wait
+            first, *others = failures.values()
+            raise Failed(f"{first.phase}/{first.name}: {first.why}"
+                         + (f" (failed too: {', '.join(f.name for f in others)})" if others else ""),
+                         failures.values())
         if missing:
             self._submit(missing, restarts)
             waiting = True
@@ -491,12 +525,12 @@ class Replay:
         """Step 0: the bulk reference (oriented or primitive cell,
         surface.bulk_reference). Sets self.eps (eV per atom); returns its
         pressure (kbar)."""
-        name = calculation_name(self.config, "scf", self.bulk_grid)
-        output, = self.group([Calc("0_bulk", name, "scf", self.bulk_atoms, self.bulk_grid,
+        output, = self.group([Calc("0_bulk", self.config.surface.bulk_reference, "scf", self.bulk_atoms, self.bulk_grid,
                                    nosym=self.bulk_nosym)])
         self.eps = output.energy / output.n_atoms
         self.bulk_magnetization = output.abs_magnetization     # for the Result
         self.bulk_total, self.bulk_sites = output.magnetization, output.site_moments
+        self.bulk_pressure = output.pressure
         return output.pressure
 
     def ideal_thickness(self, layers):
@@ -537,9 +571,8 @@ class Replay:
         asked for by an earlier phase, or a new one in `phase`."""
         key = (layers, round(float(height), 4))
         if key not in self.calcs:
-            name = calculation_name(self.config, "relax", self.grid, layers, height)
             atoms, ideal, vacuum = self.start(layers, height, base)
-            self.calcs[key] = Calc(phase, name, "relax", atoms, self.grid, layers, float(vacuum),
+            self.calcs[key] = Calc(phase, slab_name(layers, height), "relax", atoms, self.grid, layers, float(vacuum),
                                    ideal=ideal, height=float(height))
         return self.calcs[key]
 
@@ -634,7 +667,7 @@ class Replay:
                 raise Wait
             key = (calcs[f].phase, calcs[f].name)
             raise Failed(f"{key[0]}/{key[1]}: {self.failures[key]} (needed: every larger "
-                         "vacuum is within the tolerance)")
+                         "vacuum is within the tolerance)", [self.failed[key]])
         # every None is after f: the indices up to the loss are those of `found` + 1
         points = [reference] + [p for p in found if p is not None]
         errors = tuple((v0 - k * step, calc.height, self.failures[(calc.phase, calc.name)])
@@ -664,8 +697,7 @@ class Replay:
         for k, face in asked:
             atoms = rattle(start, surface.rattle, surface.rattle_layers,
                            seed=RATTLE_SEED + k - 1, face=face)
-            name = calculation_name(self.config, "relax", self.grid_super, final.layers,
-                                    final.height, supercell, rattled=(k, face))
+            name = slab_name(final.layers, final.height, supercell, rattled=(k, face))
             calcs.append(Calc("3_super", name, "relax", atoms, self.grid_super, final.layers,
                               final.vacuum, supercell, height=final.height))
         points = self.points(calcs, tolerate=True)
@@ -675,7 +707,8 @@ class Replay:
             if self.dry:                       # not certain without the log
                 self.pending = ("3_super", 0, len(calcs))
                 raise Wait
-            raise Failed(f"3_super: every rattle failed; {calcs[0].name}: {errors[0][2]}")
+            raise Failed(f"3_super: every rattle failed; {calcs[0].name}: {errors[0][2]}",
+                         [self.failed[(c.phase, c.name)] for c in calcs])
         done = [(k, face, p) for (k, face), p in zip(asked, points) if p is not None]
         deltas = [1000 * reconstruction_energy(p.energy, s1 * s2, final.energy, self.area,
                                                2 if face == "both" else 1) for _, face, p in done]
@@ -713,35 +746,41 @@ class Replay:
         final = vacuum_points[j]
         v_star = final.vacuum
 
-        # 3. the supercell: is there a reconstruction?
-        rattles, rattle_errors = (), ()
-        if tuple(config.surface.supercell) != (1, 1):
-            rattles, rattle_errors = self.reconstruction(final)
-
-        return Result(
+        # kept without the supercell: if every rattle fails, <prefix>_failed.txt still has
+        # the results of the 1x1
+        self.unreconstructed = Result(
             eps_bulk=self.eps, bulk_pressure=pressure, bulk_grid=self.bulk_grid,
             bulk_nosym=self.bulk_nosym, grid=self.grid, grid_super=self.grid_super,
             area=self.area, layer_points=tuple(layer_points), layer_height=height,
             sweeps=extra + 1, fit=slab_fit, fit_points=window,
             vacuum_points=tuple(vacuum_points), vacuum_failed=failed, vacuum_errors=errors, layers=n_star,
             vacuum=v_star, layers_max=layer_points[-1].layers, final=final,
-            rattles=rattles, rattle_errors=rattle_errors,
             bulk_magnetization=self.bulk_magnetization, bulk_total=self.bulk_total,
             bulk_sites=self.bulk_sites)
+
+        # 3. the supercell: is there a reconstruction?
+        if tuple(config.surface.supercell) == (1, 1):
+            return self.unreconstructed
+        rattles, rattle_errors = self.reconstruction(final)
+        return replace(self.unreconstructed, rattles=rattles, rattle_errors=rattle_errors)
 
 
 def advance(config, log, states, run=subprocess.run):
     """One beat for one run: replay its sequence and act. Returns
     ("running", None), ("failed", why) or ("done", Result); on failed / done
     the run event (FAILED <why> / DONE <results file>) is written in the log,
-    on done after the results file (output.write). Used by daemon.beat."""
+    after <prefix>_failed.txt (output.write_failed) / the results file (output.write). Used by daemon.beat."""
     replay = Replay(config, log, states, run)
     try:
         result = replay.walk()
     except Wait:
         return "running", None
     except Failed as failure:
-        log.run_event(config, f"FAILED {failure}")
+        try:
+            where = f"see {output.write_failed(config, replay, failure).name}"
+        except Exception as error:                   # the report never blocks FAILED
+            where = f"report not made ({type(error).__name__}: {error})"
+        log.run_event(config, f"FAILED {failure} ({where})")
         return "failed", str(failure)
     try:
         made = plots.write(config, replay.records, replay.oriented)

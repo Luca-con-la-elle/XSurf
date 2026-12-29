@@ -46,7 +46,8 @@
 #                      relaxed: which reconstructions? (detection)     3_super/
 #   A slab (layers, vacuum, supercell) is computed once: a later phase that needs
 #   it uses the one already there.
-#   Output: <run_dir>/<prefix>/<prefix>_results.txt; every event in ~/.xsurf/xsurf.log
+#   Output: <run_dir>/<prefix>/<prefix>_results.txt (<prefix>_failed.txt if the run
+#   stops: why, and what is complete); every event in ~/.xsurf/xsurf.log
 #   and in the run's own log <run_dir>/<prefix>/<prefix>.log
 #
 # YAML SYNTAX IN SHORT
@@ -72,9 +73,7 @@
 # Syntax:   engine: qe | mlip                    default qe
 # Who computes energies and forces: pw.x (qe), or the machine-learning potential
 # of the "mlip" section at the end of this file (mlip). See THE ENGINE above and
-# README section 6. A new engine (or a new model) needs a new prefix. Names of
-# the calculations with mlip: "mlip" in place of "k_<grid>", e.g.
-# Au_111_t0_N_7_c_26.1335_1x1_mlip_relax.
+# README section 6. A new engine (or a new model) needs a new prefix.
 engine:
 
 
@@ -89,17 +88,18 @@ engine:
 # =============================================================================
 # Syntax:   prefix: <text, no spaces>
 # Default:  the name of this file without ".yaml"
-# The name of the run: its folder is <run_dir>/<prefix>/, and every calculation
-# gets a name that starts with it (qe_input.calculation_name):
-#     <prefix>_<hkl>_t<termination>_N_<layers>_c_<height>_<s1>x<s2>_k_<grid>_relax
-#     <prefix>_<hkl>_bulk_k_<grid>                         (the oriented bulk)
-#   e.g. Au_111_t0_N_7_c_26.1335_1x1_k_16_16_1_relax; a negative index is written
-#   with "m": (1,-1,0) -> 1m10. The name is the pw.x prefix, the folder of the
-#   calculation and the name of its <name>.pwi / <name>.pwo files.
-# What is NOT in the name (ecutwfc, dual, positions, spin, qe, thresholds) is the
-# same for the whole run: with the same prefix, XSurf takes the calculations
-# already there as they are. A new input (another cutoff, functional, smearing)
-# needs a NEW prefix.
+# The name of the run: its folder is <run_dir>/<prefix>/. Inside it a calculation has
+# a short name (qe_input.slab_name), which is also its folder, its files and pw.x's prefix:
+#     oriented, primitive                      the bulk reference
+#     N_<layers>_c_<height>                    a slab, e.g. N_7_c_26.1335
+#     N_<layers>_c_<height>_<s1>x<s2>_r<k>     a rattled supercell (_top / _bottom:
+#                                              one face at a time)
+#   <height>: the cell along the normal in Angstrom, NOT the vacuum.
+#   pw.x cuts its paths at 256 characters: keep prefix and outdir short.
+# What is NOT in the name (Miller indices, termination, grids, ecutwfc, dual,
+# positions, spin, qe, thresholds) is the same for the whole run: with the same
+# prefix, XSurf takes the calculations already there as they are, without checking
+# their input. A new or changed input needs a NEW prefix.
 prefix:
 
 
@@ -469,7 +469,7 @@ surface:
   #               the tolerance. Use it to save time on difficult faces.
   # Either way the results file gives the slope of the fit minus eps_bulk and
   # the drift of sigma per layer that it means: the size of the error, measured.
-  # The name of step 0 tells the two apart (..._bulk_k_... / ..._bulk_primitive_k_...)
+  # The name of step 0 tells the two apart (oriented / primitive)
   # and the slabs do not depend on it: changing it and "XSurf run" again with the
   # same prefix computes only the new reference and writes the results again
   # with it (to compare the two, keep a copy of the first results file).
@@ -655,6 +655,7 @@ qe:
 #   <phase>/<name>/              one folder per calculation: <name>.pwi, <name>.pwo
 #                                (and <name>.part<k>.pwo, the parts of a restarted one)
 #   <prefix>_results.txt         the results
+#   <prefix>_failed.txt          if the run stopped: the cause, the diagnosis, what is complete
 #   <prefix>.log                 the log of this run (its lines of ~/.xsurf/xsurf.log)
 # pw.x's own (big) files are NOT here: see outdir.
 # A relative folder starts from the folder of this file; "~" and $VARIABLES work.

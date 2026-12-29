@@ -45,6 +45,18 @@ oscillation of σ(N)?).
   improving), `parser.relax_diagnosis` (nstep, pw.x gave up, the scf, max_seconds; last energy
   and gradient errors), `slurm.task_report` (the reason in slurm-<job>_<task>.out when there is
   no JOB DONE or no output).
+- **Calculation names** (`qe_input.slab_name`; user, 2026-12-29, as XBulk): pw.x prefix, folder, file
+  names. `oriented` / `primitive`; `N_<layers>_c_<height>`, plus `_<s1>x<s2>_r<k>[_top|_bottom]` for a
+  rattled supercell. Why: pw.x cuts its paths at 256 characters. The height stays in the name: a
+  longer sweep with the same prefix has a taller cell and must not take the old slabs. A changed
+  input needs a new prefix: the user's care, nothing is checked (user's decision).
+- **Failures** (user, 2026-12-29, as XBulk): XSurf never changes a parameter by itself; it writes
+  `<prefix>_failed.txt` (`output.failed_text`): cause, diagnosis (`diagnosis.py`: mean, std and drift of
+  the last quarter of the scf iterations or bfgs steps, energy and largest force), everything
+  completed, the 1x1's results if only the supercell failed (`Replay.unreconstructed`).
+  `Replay.group` waits for the rest of the group before stopping. Tolerated failures (vacua after
+  the loss, single rattles) stay in the results file. Spin / relativity of the UPF: always noted
+  (`output.relativity_lines`), never enforced.
 - **A separate repository**, XBulk's modules **copied** and adapted (XBulk stays untouched while it is
   tested on the cluster); its own daemon and log in `~/.xsurf/`; command `XSurf`.
 - **The slab is built with ASE + spglib**, no pymatgen (user, 2026-12-14, after the tests of
@@ -144,7 +156,7 @@ oscillation of σ(N)?).
   `workflow.Replay.__init__`): `oriented` (default) or `primitive`. The primitive one does not cancel
   the k-point error, σ(N) drifts by N_at Δε/2A (~0.07 meV/Å² per layer on Au(111) for 1 meV/atom);
   the results file gives, for both, ε_fit − ε_bulk and the drift per layer it means
-  (`output.text`). Names `..._bulk_k_...` / `..._bulk_primitive_k_...`: the slabs do not depend on it,
+  (`output.text`). Names `oriented` / `primitive`: the slabs do not depend on it,
   so a change with the same prefix recomputes only step 0.
 - **Restarts** (user, 2026-12-15, from the user's `scripts/true_restart.sh`): short jobs (2 h,
   1 GPU, `-nk 1`) wait little in the queue; a relax (or the scf of the bulk reference, user
@@ -272,7 +284,7 @@ the same as XBulk's (`config.Mlip`, `MLIP_DEFAULTS`, `_mlip`), `mlip.py` copied 
 - **The single point of contact** is `workflow.Replay.group` / `_submit`: `<name>.json`
   (`mlip.write_input`) instead of the .pwi, `<name>.mlo` read by `mlip.read_output` into the same
   `parser.PwOutput` (`engine` "mlip", `PwOutput.mlip_problems`); every grid None
-  (`Replay.__init__`), so `qe_input.calculation_name` writes "mlip" in place of "k_<grid>"; one task
+  (`Replay.__init__`), the same names as with pw.x; one task
   per phase group (`slurm.submit(one_task=True)`, `slurm.mlip_command` adds
   `<launcher> <python> -m XSurf.mlip` to job.sh); no outdir, no restarts.
 - **Above that point nothing changes**: bulk reference, layer sweeps, fit window, vacuum descent,
@@ -313,13 +325,14 @@ the same as XBulk's (`config.Mlip`, `MLIP_DEFAULTS`, `_mlip`), `mlip.py` copied 
 | `cli.py` | XBulk + `show` | `XSurf show / run / stop / status / plot / daemon` |
 | `lattice.py`, `kpoints.py` | XBulk | conventional and primitive cells, k-grid symmetry |
 | `parser.py` | XBulk, scf + relax, + first scf energy | pw.x output (pressure required only for the bulk scf) |
-| `qe_input.py` | XBulk, scf + relax only | pw.x input |
+| `qe_input.py` | XBulk, scf + relax only | pw.x input, `slab_name` |
 | `convergence.py` | new (2026-12-18) | the layer rule, the fit window, the vacuum descent, extra sweeps |
 | `config.py` | new (XBulk's helpers) | YAML → Config |
 | `slab.py` | new | Miller → primitive indices → extended Euclid → Gauss → planes, stacking, terminations → N layers + vacuum; oriented bulk; supercell; symmetric rattle (orbits of the face exchange); k-grids; `check_slab`; `report` |
 | `surface.py` | new, pure functions | σ direct, Boettger, fit; relaxation analysis |
 | `workflow.py` | new on XBulk's `Replay` | the steps of section 2: `Replay.bulk / calc / start / points / layer_sweep / vacuum_descent / walk`, `advance`, `place`, `recentre` |
-| `output.py` | new on XBulk's | the results file (with the cost) |
+| `diagnosis.py` | XBulk (2026-12-29), forces in place of the pressure | why a calculation failed: statistics of its last iterations |
+| `output.py` | new on XBulk's | the results file, `<prefix>_failed.txt` (with the cost), the note on the UPF files |
 | `plots.py` | new, as XBulk's | the plots of every complete sweep and fit (`<run>/plots/`) |
 | `mlip.py` | XBulk (2026-12-27) | engine mlip: inputs (.json), the calculations with ASE (`compute`, the job's `main`), outputs (.mlo) → `PwOutput` |
 

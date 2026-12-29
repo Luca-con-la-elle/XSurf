@@ -35,7 +35,10 @@ instead of the pseudopotentials and has no magnetism; section 9 gives the
 criteria of the optimizer instead of cutoff, k-points and pw.x thresholds; the
 cost is that of the mlip runs (cost_lines).
 
-The UPF files are read here and only here, for the note on dual (as XBulk).
+A run that stops writes <prefix>_failed.txt instead (failed_text).
+
+The UPF files are read here and only here, for the notes on dual and on spin and
+relativity (relativity_lines), as XBulk.
 """
 
 import json
@@ -50,7 +53,7 @@ import numpy as np
 import spglib
 
 from . import log as run_log
-from . import mlip
+from . import diagnosis, mlip
 from .config import by_tag, element_of, start_moments
 from .kpoints import spacings
 from .parser import run_interval
@@ -96,6 +99,50 @@ def upf_note(path):
         ecutrho = float(rho[1].replace("D", "e"))
         note += f", ecutrho {ecutrho:g} Ry (dual {ecutrho / ecut:.1f})"
     return note
+
+
+# What a UPF file says of its relativity -> how the results file calls it
+RELATIVITY = {"no": "non-relativistic (nr)", "scalar": "scalar relativistic (sr)",
+              "full": "fully relativistic (fr)"}
+
+
+def upf_relativity(path):
+    """"no", "scalar" or "full" (spin-orbit) from a UPF file, or None if it cannot be
+    read or does not say: has_so and relativistic of PP_HEADER (UPF v2), else
+    PP_ADDINFO (UPF v1, only with spin-orbit) or the words of PP_INFO. Used by
+    relativity_lines."""
+    try:
+        text = path.read_text(errors="replace")
+    except OSError:
+        return None
+    if re.search(r'has_so\s*=\s*"\s*\.?T', text, re.I) or "<PP_ADDINFO>" in text:
+        return "full"
+    kind = re.search(r'relativistic\s*=\s*"\s*(\w+)', text) or \
+        re.search(r"generated with an? (\w+)[- ]relativistic", text, re.I)
+    kind = kind[1].lower() if kind else None
+    return {"non": "no", "nonrelativistic": "no", "fully": "full"}.get(kind, kind) \
+        if kind in ("no", "non", "nonrelativistic", "scalar", "full", "fully") else None
+
+
+def relativity_lines(config):
+    """Do the spin of the run and its pseudopotentials go together? Always written
+    (user, 2026-12-29), and only a note: nr or sr <-> spin none or collinear, fr <->
+    spin noncollinear (XBulk's noncollinear always asks for spin-orbit, lspinorb).
+    Why: with fr pseudopotentials and spin none every scf of XBulk's lim_Au_minimal
+    crashed in c_bands. Used by settings_lines."""
+    out = ["spin and pseudopotentials (the rule: nr or sr with spin none / collinear, fr with "
+           "spin noncollinear):"]
+    for element in config.elements:
+        name = config.pseudos[element]
+        kind = upf_relativity(config.pseudo_dir / name)
+        if kind is None:
+            verdict = "relativity not found in the file: check it"
+        elif (kind == "full") == (config.spin == "noncollinear"):
+            verdict = f"{RELATIVITY[kind]}, spin {config.spin}: compatible"
+        else:
+            verdict = f"NOTE: {RELATIVITY[kind]} with spin {config.spin}: NOT compatible"
+        out.append(f"  {element} {name}: {verdict}")
+    return out
 
 
 def _check(value, tolerance):
@@ -502,19 +549,21 @@ def plots_line(made):
 
 def text(config, result, plots=None):
     """The text of the results file (see the module docstring). Used by write."""
-    surface = config.surface
     oriented = orient_config(config)
-    tol = config.sigma_tol
-    final = result.final
-    layer_atoms = final.n_atoms / final.layers
-    area = result.area
+    out = [f"XSurf results: {config.prefix}    ({time.strftime('%Y-%m-%d %H:%M')})",
+           f"written by: {code_version()}", f"input: {config.source}"]
+    out += settings_lines(config, oriented) + result_lines(config, oriented, result)
+    # the plots and the cost (both after everything else: they describe the run)
+    out += ["", plots_line(plots) if plots is not None else "plots: XSurf plot <file>.yaml"]
+    return "\n".join(out + cost_lines(config)) + "\n"
+
+
+def settings_lines(config, oriented):
+    """Section 1, what the input says: surface, bulk, model or pseudopotentials (with
+    relativity_lines), species. Used by text and failed_text."""
+    surface = config.surface
     out = []
     add = out.append
-
-    # 1. the run
-    add(f"XSurf results: {config.prefix}    ({time.strftime('%Y-%m-%d %H:%M')})")
-    add(f"written by: {code_version()}")
-    add(f"input: {config.source}")
     structure = config.structure
     bulk = (f"bravais {structure.bravais}: " + ", ".join(f"{k} = {v:g}" for k, v in
                                                          structure.parameters.items())
@@ -527,11 +576,34 @@ def text(config, result, plots=None):
         add(f"surface {tuple(surface.miller)} of the bulk {bulk};  spin: {config.spin}")
         add("pseudopotentials: " + ", ".join(f"{e} {config.pseudos[e]}" for e in config.elements)
             + f"  (folder {config.pseudo_dir})")
+        out.extend(relativity_lines(config))
     if config.species != config.elements:
         add(species_line(config))
     if surface.miller_cell is not None:
         add("the Miller indices refer to surface.miller_cell; on the primitive vectors of "
             f"structure: {tuple(oriented.p)}")
+    return out
+
+
+def result_lines(config, oriented, result):
+    """Every section on the results, from the magnetization to the parameters. Used by
+    text, and by failed_text when only the supercell failed (result without rattles)."""
+    out = magnetic_lines(config, result)
+    out += slab_lines(config, oriented, result)
+    out += sigma_lines(config, oriented, result)
+    out += vacuum_lines(config, result)
+    out += final_lines(config, oriented, result)
+    if result.rattles:
+        out += supercell_lines(config, oriented, result)
+    return out + parameter_lines(config, result)
+
+
+def magnetic_lines(config, result):
+    """Section 1, the magnetization of the bulk and of the slabs, and the NOTEs on their
+    magnetic order. Used by result_lines."""
+    surface, final = config.surface, result.final
+    out = []
+    add = out.append
     moments = [(bulk_label(config), result.bulk_magnetization),
                (f"slab {final.layers} layers {final.vacuum:.2f} A", final.magnetization)]
     if result.rattles:
@@ -546,10 +618,15 @@ def text(config, result, plots=None):
     systems = [(bulk_label(config), [tag for tag, _ in config.structure.positions],
                 result.bulk_magnetization, result.bulk_total, result.bulk_sites)]
     systems += [(name, labels(p.relaxed), p.magnetization, p.total, p.sites) for name, p in slabs.items()]
-    for line in lost_order(config, systems):
-        add(line)
+    return out + lost_order(config, systems)
 
-    # 2. the slab
+
+def slab_lines(config, oriented, result):
+    """Section 2: the slab. Used by result_lines."""
+    surface, final, area = config.surface, result.final, result.area
+    layer_atoms = final.n_atoms / final.layers
+    out = []
+    add = out.append
     ideal = ideal_slab(config, oriented, final)
     add("\n== The slab ==")
     add(f"1x1 surface cell: |u| = {np.linalg.norm(oriented.vectors[0]):.4f} A, "
@@ -569,8 +646,16 @@ def text(config, result, plots=None):
             f"({'; '.join(str(g) for g in groups)}): this run studied termination "
             f"{surface.termination}; sigma and reconstruction of the others need their own runs "
             "(surface.termination, a new prefix)")
+    return out
 
-    # 3. the result
+
+def sigma_lines(config, oriented, result):
+    """Sections 3 and 4: the surface energy with its fit, and the last layer sweep. Used
+    by result_lines."""
+    tol, final, area = config.sigma_tol, result.final, result.area
+    layer_atoms = final.n_atoms / final.layers
+    out = []
+    add = out.append
     add("\n== Surface energy ==")
     add(f"converged: {final.layers} layers, vacuum {final.vacuum:.2f} A   (cell c = "
         f"{final.height:.4f} A)")
@@ -623,8 +708,15 @@ def text(config, result, plots=None):
     if result.sweeps > 1:
         add(f"the earlier sweeps (1_layers_p1 ... 1_layers_p{result.sweeps - 1}) found no N*: "
             "see their plots")
+    return out
 
-    # 5. the vacuum descent
+
+def vacuum_lines(config, result):
+    """Section 5: the vacuum descent. Used by result_lines."""
+    tol, final = config.sigma_tol, result.final
+    sigma_fit = result.fit.sigma * 1000
+    out = []
+    add = out.append
     v_points = result.vacuum_points
     reference = v_points[0].sigma * 1000
     add(f"\n== Vacuum descent ({final.layers} layers, step {config.vacuum_step:g} A) ==")
@@ -650,20 +742,29 @@ def text(config, result, plots=None):
     else:
         add(f"V* = {final.vacuum:.2f} A: the last vacuum within {tol:g} meV/A^2 of "
             "sigma(V0) and of sigma_fit before the first one outside")
+    return out
 
-    # 6. the final slab
+
+def final_lines(config, oriented, result):
+    """Section 6: the final slab and its relaxation. Used by result_lines."""
+    final = result.final
+    out = []
+    add = out.append
     add(f"\n== Final slab: {final.layers} layers, vacuum {final.vacuum:.2f} A, relaxed ==")
     _structure(add, final.relaxed)
     for line in site_lines(config, final.relaxed, final.sites, result.bulk_sites):
         add(line)
     add("relaxation (against the bulk positions):")
-    _relaxation(add, relaxation(ideal, final.relaxed))
+    _relaxation(add, relaxation(ideal_slab(config, oriented, final), final.relaxed))
+    return out
 
-    # 7. the supercell (step 3, workflow.Replay.reconstruction)
-    if result.rattles:
-        out.extend(supercell_lines(config, oriented, result))
 
-    # 8. the parameters
+def parameter_lines(config, result):
+    """Section 9: the parameters of the run. Used by result_lines."""
+    tol, final = config.sigma_tol, result.final
+    engine = config.engine == "mlip"
+    out = []
+    add = out.append
     add("\n== Parameters ==")
     if engine:
         add("engine mlip: no cutoff, no k-points (the model needs neither)")
@@ -705,11 +806,7 @@ def text(config, result, plots=None):
         add("qe settings: " + "; ".join(
             f"{namelist}: " + ", ".join(f"{k} = {v}" for k, v in values.items())
             for namelist, values in config.qe.items()))
-    # the plots and the cost (both after everything else: they describe the run)
-    add("")
-    add(plots_line(plots) if plots is not None else "plots: XSurf plot <file>.yaml")
-    out.extend(cost_lines(config))
-    return "\n".join(out) + "\n"
+    return out
 
 
 # Angstrom: a face that was not rattled and moved sideways by more than this may have
@@ -794,6 +891,99 @@ def supercell_lines(config, oriented, result):
             add("relaxation (against the bulk positions):")
         _relaxation(add, change)
     return out
+
+
+def progress_lines(replay, sweeps=True):
+    """What a run that failed had found: the bulk reference, every complete layer sweep
+    and vacuum descent (Replay.records; sweeps False: already written by result_lines),
+    then the energy of every good calculation, by phase (Replay.outputs). Used by
+    failed_text."""
+    config = replay.config
+    out = ["\n== Completed before the failure =="]
+    add = out.append
+    if replay.eps is not None:
+        add(f"{bulk_label(config)}: eps = {replay.eps:.6f} eV/atom, "
+            f"P = {replay.bulk_pressure:.2f} kbar")
+    for r in replay.records if sweeps else ():
+        if r.kind == "layers_fit":
+            continue
+        chosen = None if r.chosen is None else r.points[r.chosen]
+        if r.kind == "layers_sigma":
+            found = "no converged number of layers" if chosen is None else f"N* = {chosen.layers}"
+            fit = r.fit.sigma * 1000
+            add(f"\n{r.phase}: {found};  sigma_fit = {fit:.3f} meV/A^2, slope - eps_bulk = "
+                f"{(r.fit.eps - replay.eps) * 1000:+.3f} meV/atom")
+        else:
+            fit = dict(r.references)["σ_fit"] * 1000
+            add(f"\n{r.phase}: V* = {chosen.vacuum:.2f} A")
+        add(f"{'N':>3s} {'vac (A)':>7s} {'c (A)':>9s} {'sigma meV/A^2':>13s} {'-s_fit':>8s}"
+            f"   (tolerance {r.tolerance:g})")
+        for p in r.points:
+            add(f"{p.layers:3d} {p.vacuum:7.2f} {p.height:9.4f} {p.sigma * 1000:13.3f} "
+                f"{p.sigma * 1000 - fit:+8.3f}" + (" <" if p is chosen else ""))
+    if not replay.outputs:
+        add("no good calculation")
+        return out
+    add("")
+    width = max(len(name) for _, name in replay.outputs)
+    current = None
+    for (phase, name), o in replay.outputs.items():
+        if phase != current:
+            add(f"{phase:{width + 2}s} {'atoms':>5s} {'E (eV/cell)':>16s}")
+            current = phase
+        add(f"  {name:{width}s} {o.n_atoms:5d} {o.energy:16.6f}")
+    return out
+
+
+def failed_text(config, replay, failure):
+    """The text of <prefix>_failed.txt (user, 2026-12-29, as XBulk), for a run that
+    stopped: the cause, with the diagnosis of every calculation that failed
+    (diagnosis.py); the settings; what was completed (progress_lines), with all the
+    results of the 1x1 slab if only the supercell failed; the cost. XSurf changes
+    nothing: the choice is the user's.
+    replay: the workflow.Replay that stopped; failure: its workflow.Failed. Used by
+    write_failed."""
+    force_tol = config.thresholds["relax"]["forc_conv_thr"]
+    out = [f"XSurf FAILED: {config.prefix}    ({time.strftime('%Y-%m-%d %H:%M')})",
+           f"written by: {code_version()}", f"input: {config.source}", "\n== Cause =="]
+    # one calculation: the message names it, with its reason; several: one by one below
+    out += [str(failure)] if len(failure.failures) < 2 else [
+        f"{len(failure.failures)} calculations of the same group failed:"]
+    explained = False
+    for f in failure.failures:
+        if len(failure.failures) > 1:
+            out.append(f"{f.phase}/{f.name}: {f.why}")
+        found = diagnosis.lines(f.output, f.area, config.sigma_tol, force_tol)
+        explained |= bool(found)
+        out += found
+    if explained:
+        out += ["", "statistics on the last quarter of the values. std: standard deviation; "
+                "drift: mean of the second half of that window minus mean of the first half, "
+                "i.e. whether the mean itself is still moving"]
+    oriented = replay.oriented
+    out += ["\n== Settings =="] + settings_lines(config, oriented)
+    result = replay.unreconstructed
+    if result is not None:
+        out += ["\nThe results of the 1x1 slab are complete: only the supercell failed."]
+        out += result_lines(config, oriented, result)
+    out += progress_lines(replay, sweeps=result is None)
+    out += ["", f"plots of what is complete: XSurf plot {config.run_folder}"]
+    return "\n".join(out + cost_lines(config)) + "\n"
+
+
+def failed_path(config):
+    """<run folder>/<prefix>_failed.txt. Removed by "XSurf run" (cli.cmd_run): it is
+    there only while the last start of the run is a failure."""
+    return config.run_folder / f"{config.prefix}_failed.txt"
+
+
+def write_failed(config, replay, failure):
+    """Write <prefix>_failed.txt (failed_text) and return its path. Used by
+    workflow.advance."""
+    path = failed_path(config)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(failed_text(config, replay, failure))
+    return path
 
 
 def results_path(config):

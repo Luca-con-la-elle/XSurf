@@ -96,7 +96,7 @@ def test_status(make_config, cluster, capsys):
     main(["status"], run=cluster)
     out = capsys.readouterr().out
     assert "in the queue: 0; ended, not read yet by the daemon: 1" in out
-    assert "0_bulk/Au_111_bulk_k_" in out
+    assert "0_bulk/oriented" in out
     main(["status", str(config.source), "-n", "2"], run=cluster)
     lines = capsys.readouterr().out.strip().splitlines()
     assert len(lines) == 2 and all(" | Au | " in line for line in lines)

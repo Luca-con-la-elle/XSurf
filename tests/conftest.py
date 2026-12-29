@@ -138,10 +138,33 @@ def site_report(sites):
               for i, m in enumerate(sites, start=1))]
 
 
+def scf_that_swings(iterations=40, energy=-100.0, swing=1e-3):
+    """An scf whose energy (Ry) swings by +-swing around a fixed value, never converged."""
+    lines = ["     scf convergence threshold =      1.0E-08", "     Self-consistent Calculation"]
+    for i in range(iterations):
+        lines += [f"     total energy              = {energy + (-1) ** i * swing:16.8f} Ry",
+                  "     estimated scf accuracy    <       0.00000600 Ry"]
+    return lines + [f"     convergence NOT achieved after {iterations} iterations: stopping",
+                    "   JOB DONE."]
+
+
+def relax_that_stops(steps=20):
+    """A relax that reaches nstep: the energy fixed, the largest force swinging around
+    3e-3 Ry/bohr."""
+    lines = []
+    for i in range(steps):
+        lines += [f"!    total energy              = {-100.0:20.10f} Ry",
+                  "     Energy error            =      1.0E-06 Ry",
+                  f"     Gradient error          =      {3e-3 + (-1) ** i * 1e-3:.1E} Ry/Bohr"]
+    return lines + ["     The maximum number of steps has been reached.", "   JOB DONE."]
+
+
 def fake_output(model, inp, kind="ok"):
     """Text of a pw.x output for the input inp, following model.
     kind: "ok", "error" (a pw.x error, tests/data/input_error.pwo) or
-    "timeout" (a relax stopped by max_seconds)."""
+    "timeout" (a relax stopped by max_seconds), "unconverged" (the second scf of a relax
+    swings for 40 iterations and stops: scf_that_swings) or "nstep" (a relax whose forces
+    stay above forc_conv_thr)."""
     if kind == "error":
         return (DATA / "input_error.pwo").read_text()
     cell = inp["cell"]
@@ -151,6 +174,9 @@ def fake_output(model, inp, kind="ok"):
              f"     celldm(1)=  {1 / Bohr:.10f}  celldm(2)=   0.000000  celldm(3)=   0.000000",
              *(f"               a({i}) = ( {r[0]:.10f} {r[1]:.10f} {r[2]:.10f} )"
                for i, r in enumerate(cell, start=1))]
+    if kind in ("unconverged", "nstep"):
+        return "\n".join(lines[:1] + (scf_that_swings() if kind == "unconverged" else
+                                      relax_that_stops())) + "\n"
     if inp["calculation"] == "scf" and kind == "timeout":
         lines += ["     Maximum CPU time exceeded", "   JOB DONE."]
         return "\n".join(lines) + "\n"

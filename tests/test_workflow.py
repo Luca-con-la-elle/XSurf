@@ -202,9 +202,9 @@ def by_vacuum(k, what="error"):
     def kind(folder):
         if folder.parent.name != "2_vacuum":
             return "ok"
-        cells = sorted((float(p.name.split("_c_")[1].split("_")[0])
+        cells = sorted((float(p.name.split("_c_")[1])
                         for p in folder.parent.iterdir() if p.is_dir()), reverse=True)
-        return what if f"_c_{cells[k - 1]:.4f}_" in folder.name else "ok"
+        return what if folder.name.endswith(f"_c_{cells[k - 1]:.4f}") else "ok"
     return kind
 
 
@@ -288,7 +288,7 @@ def test_supercell_without_reconstruction(make_config, cluster):
 
 def by_rattle(values):
     """Model.rattled from {"r1": meV per surface atom, "r2_top": ...}."""
-    return lambda name: next((v for key, v in values.items() if f"_{key}_k_" in name), 0.0)
+    return lambda name: next((v for key, v in values.items() if name.endswith(f"_{key}")), 0.0)
 
 
 def test_every_distinct_minimum_is_reported(make_config, cluster):
@@ -363,7 +363,7 @@ def test_failed_rattle_is_reported(make_config, cluster, what):
     """One rattle fails: the others are judged, the failure is in the results (user)."""
     from XSurf.workflow import Replay
     config = make_config(surface=SUPER)
-    bad = lambda folder: what if "_2x2_r2_" in folder.name else "ok"   # noqa: E731
+    bad = lambda folder: what if folder.name.endswith("_2x2_r2") else "ok"   # noqa: E731
     status, result, _ = run_to_end(config, cluster, Model(offset=basic), kind=bad)
     assert status == "done" and [r.number for r in result.rattles] == [1, 3, 4, 5]
     assert result.rattle_errors[0][:2] == (2, "both")
@@ -385,7 +385,7 @@ def test_failure_and_restart(make_config, cluster):
     the failed calculation again and the run goes on to DONE."""
     config = make_config()
     model = Model(offset=basic)
-    bad = lambda folder: "error" if "_N_4_" in folder.name else "ok"   # noqa: E731
+    bad = lambda folder: "error" if "N_4_" in folder.name else "ok"   # noqa: E731
     status, why, _ = run_to_end(config, cluster, model, kind=bad)
     assert status == "failed" and "N_4" in why and "pw.x error" in why
     Log().run_event(config, "RUN START again")
@@ -402,7 +402,7 @@ def test_lost_task_says_what_slurm_said(make_config, cluster):
     model = Model(offset=basic)
 
     def lost(folder):
-        if "_N_4_" not in folder.name:
+        if "N_4_" not in folder.name:
             return "ok"
         job_task = next(k for k, f in cluster.tasks.items() if f == folder)
         (folder.parent / f"slurm-{job_task}.out").write_text(
@@ -447,7 +447,7 @@ def test_restart_of_a_relax_stopped_by_max_seconds(make_config, cluster):
     result, and the relaxation energy comes from the first part."""
     config = make_config()
     status, result, _ = run_to_end(config, cluster, Model(offset=basic),
-                                   kind=times_out(["_N_5_"], 2))
+                                   kind=times_out(["N_5_"], 2))
     assert status == "done" and result.layers == 4
     point = [p for p in result.layer_points if p.layers == 5][0]
     folder = config.run_folder / "1_layers_p1" / point.name
@@ -464,7 +464,7 @@ def test_restart_of_a_relax_stopped_by_max_seconds(make_config, cluster):
 def test_too_many_restarts(make_config, cluster):
     config = make_config(max_restarts=2)
     status, why, _ = run_to_end(config, cluster, Model(offset=basic),
-                                kind=times_out(["_N_4_"], 10))
+                                kind=times_out(["N_4_"], 10))
     assert status == "failed" and "stopped by max_seconds after 2 restarts (max_restarts)" in why
 
 
@@ -474,12 +474,12 @@ def test_new_start_goes_on_restarting(make_config, cluster):
     is: its parts are kept and the count starts again."""
     config = make_config(max_restarts=1)
     model = Model(offset=basic)
-    status, _, _ = run_to_end(config, cluster, model, kind=times_out(["_N_5_"], 2))
+    status, _, _ = run_to_end(config, cluster, model, kind=times_out(["N_5_"], 2))
     assert status == "failed"
     Log().run_event(config, "RUN START again")
-    status, result, _ = run_to_end(config, cluster, model, kind=times_out(["_N_5_"], 2))
+    status, result, _ = run_to_end(config, cluster, model, kind=times_out(["N_5_"], 2))
     assert status == "done" and result.layers == 4
-    folder = next((config.run_folder / "1_layers_p1").glob("*_N_5_*"))
+    folder = next((config.run_folder / "1_layers_p1").glob("N_5_*"))
     assert len(list(folder.glob("*.part*.pwo"))) == 2
 
 
@@ -491,13 +491,13 @@ def test_new_start_after_a_failure_is_from_scratch(make_config, cluster):
     calls = {"n": 0}
 
     def kind(folder):
-        if "_N_4_" not in folder.name:
+        if "N_4_" not in folder.name:
             return "ok"
         calls["n"] += 1
         return "timeout" if calls["n"] == 1 else "error"
     status, _, _ = run_to_end(config, cluster, model, kind=kind)
     assert status == "failed"
-    folder = next((config.run_folder / "1_layers_p1").glob("*_N_4_*"))
+    folder = next((config.run_folder / "1_layers_p1").glob("N_4_*"))
     assert len(list(folder.glob("*.part*.pwo"))) == 1
     Log().run_event(config, "RUN START again")
     advance(config, Log(), dict(cluster.queue), run=cluster)
@@ -510,7 +510,7 @@ def test_restart_of_the_oriented_bulk(make_config, cluster):
     (restart_mode = 'restart', its part kept)."""
     config = make_config()
     status, result, _ = run_to_end(config, cluster, Model(offset=basic),
-                                   kind=times_out(["_bulk_"], 1))
+                                   kind=times_out(["oriented"], 1))
     assert status == "done" and result.eps_bulk == pytest.approx(-3.2)
     folder = next(p for p in (config.run_folder / "0_bulk").iterdir() if p.is_dir())
     assert len(list(folder.glob("*.part*.pwo"))) == 1
@@ -527,7 +527,7 @@ def test_primitive_bulk_reference(make_config, cluster):
     assert status == "done"
     assert result.bulk_grid == (8, 8, 8) and not result.bulk_nosym
     assert result.eps_bulk == pytest.approx(-3.2) and result.layers == 4
-    name = "Au_111_bulk_primitive_k_8_8_8"
+    name = "primitive"
     assert phases(config)["0_bulk"] == [name]
     text = (config.run_folder / "0_bulk" / name / f"{name}.pwi").read_text()
     # the fcc primitive cell: one atom, the vectors (a/2)(0, 1, 1) and permutations

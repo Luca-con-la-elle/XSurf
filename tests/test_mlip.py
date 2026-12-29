@@ -77,19 +77,6 @@ def slab(config, layers=5, vacuum=10.0):
 
 # ------------------------------------------------------------------ names, inputs
 
-def test_calculation_names(config):
-    """As pw.x's names, with "mlip" in place of "k_<grid>"."""
-    c = config()
-    assert mlip.calculation_name(c, "scf") == "Au_111_bulk_mlip"
-    assert mlip.calculation_name(c, "relax", 7, 31.784) == "Au_111_t0_N_7_c_31.7840_1x1_mlip_relax"
-    assert mlip.calculation_name(c, "relax", 7, 31.784, (2, 2), (3, "top")) == \
-        "Au_111_t0_N_7_c_31.7840_2x2_r3_top_mlip_relax"
-    primitive = config(surface={"miller": [1, 1, 1], "bulk_reference": "primitive"})
-    assert mlip.calculation_name(primitive, "scf") == "Au_111_bulk_primitive_mlip"
-    with pytest.raises(ValueError):
-        mlip.calculation_name(c, "vc-relax")           # XSurf has no vc-relax
-
-
 def test_criteria_are_pw_x_thresholds_in_ase_units(config):
     """forc_conv_thr (Ry/bohr) -> eV/A, etot_conv_thr (Ry) -> eV; no press (no
     vc-relax in XSurf); nstep from qe.control (default 200)."""

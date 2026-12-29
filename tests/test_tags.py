@@ -186,7 +186,7 @@ def test_lost_order(cr_config, cluster):
     assert status == "done"
     note = next(line for line in output.results_path(config).read_text().splitlines()
                 if "was LOST in" in line)
-    assert "_N_5_" in note and "_N_3_" not in note and "bulk" not in note
+    assert "N_5_" in note and "N_3_" not in note and "bulk" not in note
 
 
 def test_no_note_for_a_ferromagnet(cr_config):
@@ -242,7 +242,7 @@ def test_run_with_moments_per_atom(cr_config, cluster):
     assert status == "done" and result.bulk_sites == (1.0, -1.0)
     text = output.results_path(config).read_text()
     note = next(line for line in text.splitlines() if "was LOST in" in line)
-    assert "_N_5_" in note and "(atoms 5 against the others)" in note and "_N_4_" not in note
+    assert "N_5_" in note and "(atoms 5 against the others)" in note and "N_4_" not in note
     table = text.split("magnetic moments per atom")[1].split("relaxation (")[0].splitlines()
     assert table[1].split()[:5] == ["plane", "1", "atom", str(result.final.n_atoms),
                                     labels(result.final.relaxed)[-1]]

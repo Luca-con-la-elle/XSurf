@@ -5,7 +5,7 @@ import pytest
 import yaml
 
 from XSurf.config import load_config
-from XSurf.qe_input import calculation_name, miller_text, pw_input
+from XSurf.qe_input import pw_input, slab_name
 from XSurf.slab import build_slab, kpoint_grids, orient, oriented_bulk
 from XSurf.structure import build_atoms
 
@@ -22,20 +22,11 @@ def config(tmp_path):
     return load_config(path)
 
 
-def test_names(config):
-    assert miller_text((1, -1, 0)) == "1m10"
-    # a slab is named by the height of its cell (4 decimals), not by its vacuum
-    assert calculation_name(config, "relax", (16, 16, 1), 7, 26.13352) == \
-        "Au_111_t0_N_7_c_26.1335_1x1_k_16_16_1_relax"
-    assert calculation_name(config, "relax", (8, 8, 1), 7, 30.0, (2, 2)) == \
-        "Au_111_t0_N_7_c_30.0000_2x2_k_8_8_1_relax"
-    rattled = [calculation_name(config, "relax", (8, 8, 1), 7, 30.0, (2, 2), rattled=r)
-               for r in ((1, "both"), (3, "top"))]
-    assert rattled == ["Au_111_t0_N_7_c_30.0000_2x2_r1_k_8_8_1_relax",
-                       "Au_111_t0_N_7_c_30.0000_2x2_r3_top_k_8_8_1_relax"]
-    assert calculation_name(config, "scf", (16, 16, 16)) == "Au_111_bulk_k_16_16_16"
-    with pytest.raises(ValueError):
-        calculation_name(config, "vc-relax", (1, 1, 1))
+def test_slab_names():
+    """The height of the cell (4 decimals), not the vacuum; the rattle and its face."""
+    assert slab_name(7, 26.13352) == "N_7_c_26.1335"
+    assert slab_name(7, 30.0, (2, 2), rattled=(1, "both")) == "N_7_c_30.0000_2x2_r1"
+    assert slab_name(7, 30.0, (2, 2), rattled=(3, "top")) == "N_7_c_30.0000_2x2_r3_top"
 
 
 def test_slab_relax_input(config):

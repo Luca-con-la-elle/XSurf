@@ -110,6 +110,10 @@ its modules copied and adapted (do not import from XBulk, do not change XBulk fr
 - 2026-12-28 (user): fast beats every 15 s while an mlip run is active (`daemon.FAST_INTERVAL`,
   `daemon.mlip_runs`, one daemon), `status` prints the log table of every active run; `install.sh`
   TORCH_INDEX (leonardo: CUDA 12.2 driver, cu126). As XBulk.
+- 2026-12-29 (user, as XBulk): SHORT NAMES (`qe_input.slab_name`: `N_7_c_26.1335`, `oriented`; the
+  same with mlip); `<prefix>_failed.txt` (`output.failed_text`, `diagnosis.py`, `workflow.Failure`);
+  `Replay.group` waits for the rest of the group; note on spin / relativity of the UPF files;
+  tests/test_failed.py. Runs with the old names are not recognised. Awaiting the user's commit.
 - 2026-12-28: all committed and pushed (ce9c025); the XBulk limits are running on leonardo, the XSurf
   limits wait for them (PLACEHOLDERS to be filled by Claude from the XBulk outputs).
 - **Next session: read TESI/prove_XSurf/NOTES_2026-12-28.md** (state, decisions, cluster runs to do, open points).
@@ -122,7 +126,7 @@ its modules copied and adapted (do not import from XBulk, do not change XBulk fr
   the generated slab (slab.check_slab) are not input checks: a failure is a bug of XSurf.
 - `cluster:` is the whole job script; XSurf adds 2 lines ($XSURF_NAME) and sbatch options.
   Engine mlip: `mlip.cluster` without the command; XSurf adds `<launcher> <python> -m XSurf.mlip`.
-- Only outputs: `<run>/<prefix>_results.txt`, the global log `~/.xsurf/xsurf.log`, the run's
+- Only outputs: `<run>/<prefix>_results.txt` (or `<prefix>_failed.txt`, 2026-12-29), the global log `~/.xsurf/xsurf.log`, the run's
   log `<run>/<prefix>.log` (the same lines, written by log.Log.write; user 2026-12-15) and,
   since 2026-12-17 (user), the plots in `<run>/plots/`.
 - SLURM states from `squeue` only (never sacct). No state file, no locks, no mails, no retries yet.
