@@ -695,7 +695,9 @@ outdir:
 # "SUBMIT <job>_<task> restart <k>". Not restarted: an output with
 # "convergence NOT achieved" or a pw.x error (it would only fail again: change
 # the mixing, see qe). After max_restarts the run stops (FAILED); a new
-# "XSurf run" goes on restarting from where the calculation is. 0: no
+# "XSurf run" goes on restarting from where the calculation is. It also stops,
+# before max_restarts, when the jobs since the last "XSurf run" all worked on the
+# same scf without improving it (electron_maxstep iterations in all). 0: no
 # restarts. Restarts do not count in max_extra.
 # 10 x 2-hour jobs = ~20 hours of one calculation (user, 2026-12-17).
 max_restarts: 10

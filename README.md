@@ -180,12 +180,15 @@ folder `0_bulk`). Two choices:
 
 With a grid converged by XBulk within 1 meV/atom (Δε ≲ 1 meV/atom) the drift is ~0.07 meV/Å²
 per layer on Au(111) and ~0.02 on Au(211), well below the default tolerance. It is not left to
-the estimate: the slope of the fit is the ε that the slabs contain, so the results file writes,
-for both references,
+the estimate: the slope of the fit is the energy per atom of the bulk that the slabs contain, so
+the results file writes, for both references, the two values, and the comparison is yours:
 
 ```
-slope - eps_bulk: +0.400 meV/atom -> sigma drifts by +0.027 meV/A^2 per layer
+  E_bulk     = -1034.730485 eV/atom
+  E_bulk_fit = -1034.730536 eV/atom
 ```
+
+(`E_bulk`: the scf of the bulk reference, the one used in σ; `E_bulk_fit`: the slope of the fit.)
 
 `XSurf show` prints the grid of the chosen reference. The two calculations have different names
 (`oriented` / `primitive`) and the slabs do not depend on the
@@ -203,7 +206,10 @@ by pw.x at `max_seconds` and **restarted automatically** (relaxes and the scf of
 bulk) with `restart_mode = 'restart'` from
 the files in its outdir, up to `max_restarts` times (default 10: ~20 hours with 2-hour jobs);
 each stopped part is kept as `<name>.part<k>.pwo`, and the log says
-`SUBMIT <job>_<task> restart <k>`.
+`SUBMIT <job>_<task> restart <k>`. Restarts that lead nowhere stop earlier (2026-12-30): if no job
+since the last `XSurf run` finished an scf, that scf has had at least `electron_maxstep` iterations
+in all, and the second half of them is no 10 times better than the first, the run ends as
+`FAILED no progress: ...` instead of using up `max_restarts`. An scf that improves always goes on.
 
 ## 4. Run
 
@@ -240,6 +246,13 @@ Automatic restart: **not possible on leonardo**, where `crontab` and `scrontab` 
 */10 * * * * bash -lc "$HOME/.local/bin/XSurf daemon start"
 ```
 
+**Jobs sent twice, never** (2026-12-30): before `sbatch` the log gets a line `SENDING <names>`, and
+the `SUBMIT` lines when `sbatch` has answered. If it does not answer within 120 s, or the daemon is
+killed in between, SLURM may have taken the job anyway: the next beats look for it (in `squeue` by
+name, or in the new `slurm-<job>_<task>.out`) and write its `SUBMIT` lines. Only a job that nobody
+has seen for 5 minutes is sent again. `XSurf stop` cancels such a job too, or says that it could not
+find it.
+
 A calculation that fails stops the run (`FAILED ...` in the log) when the calculations of the same
 group still in the queue have ended; nothing else is submitted meanwhile. XSurf then writes
 **`<prefix>_failed.txt`** (section 5) and changes nothing by itself: read it, look at the `.pwo` and
@@ -258,6 +271,9 @@ accuracy against the `conv_thr` in force (and whether the relax had lowered it: 
 stagnating or still improving; for a relax, what stopped the bfgs (nstep, pw.x gave up, the
 scf, max_seconds) and its last energy and gradient errors; without JOB DONE or without
 output, the line of `slurm-<job>_<task>.out` that says why (time limit, memory, crash).
+When pw.x never started because MPI could not start on its node (2026-12-30: an empty `.pwo`),
+it says so and names the node, and `<prefix>_failed.txt` adds what you can do
+(`#SBATCH --exclude=<node>`): it is not a result of the calculation. Nothing is tried again by itself.
 
 ## 5. What you get
 
@@ -269,7 +285,8 @@ output, the line of `slurm-<job>_<task>.out` that says why (time limit, memory, 
   - the slab: cell, stacking, termination, layer, symmetry of the faces;
   - σ at the converged slab in meV/Å², J/m² and meV per surface atom; the fit
     (Fiorentini–Methfessel) through the thickest slabs of the last sweep compared with it, and
-    its slope against ε_bulk with the drift of σ per layer that it means (the bulk reference above);
+    the energy per atom of the bulk, `E_bulk` (the bulk reference) and `E_bulk_fit` (the slope of
+    the fit);
   - the last layer sweep (one cell): per slab its vacuum, σ, σ − σ(N_max), σ − σ_fit, whether
     it is in the fit (`x`), Boettger's σ, the relaxation energy (relaxes from the ideal slab),
     Δd12 and Δd23; the vacuum descent: per vacuum σ, σ − σ(V0), σ − σ_fit, where it was LOST, the

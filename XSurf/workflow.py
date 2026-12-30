@@ -65,7 +65,7 @@ exceeded"; for a relax also no "bfgs converged") is submitted again with the sam
 restart_mode = 'restart', so that pw.x goes on from the files it left in its
 outdir (one per calculation, never removed). The output of each stopped part
 is kept as <name>.part<k>.pwo (the relaxation energy takes the first energy of
-part 1). The log says "SUBMIT <job>_<task> restart <k>": at most
+the parts). The log says "SUBMIT <job>_<task> restart <k>": at most
 config.Config.max_restarts restarts per start of the run (log.Log.restarts);
 then the run stops, and a new "XSurf run" (e.g. with more time in the job
 script) goes on restarting the same calculation from where it is. Restarts do not
@@ -73,6 +73,13 @@ count in the MAX_SUBMISSIONS submissions from scratch. Both kinds are restarted:
 the relaxes and the scf of the oriented bulk (user, 2026-12-15: e.g. the
 9x22x74 grid without symmetry of Au(211)); pw.x restarts an scf from its charge
 density and wavefunctions in outdir.
+A calculation whose restarts lead nowhere (the same scf, stagnating, over
+electron_maxstep iterations in all: diagnosis.no_progress) is not restarted again: the
+run stops, max_restarts or not (Replay.stalled; user, 2026-12-30).
+
+A job array SLURM may or may not have (sbatch too slow, daemon killed before it wrote the
+SUBMIT lines): the log has its SENDING line, written before sbatch, and the next beats
+look for the job before anything else (Replay.recover; user, 2026-12-30).
 
 Each calculation lives in <run folder>/<phase>/<name>/ (<name>.pwi, <name>.pwo),
 its pw.x outdir in <outdir>/<prefix>/<phase>/<name>/ (never removed);
@@ -99,14 +106,15 @@ Used by daemon.beat (advance) and cli.cmd_plot.
 
 import subprocess
 from dataclasses import dataclass, replace
+from datetime import datetime
 
 import numpy as np
 
-from . import mlip, output, plots, slurm
+from . import diagnosis, mlip, output, plots, slurm
 from . import output as output_module      # `output` is also a pw.x output in Replay's methods
 from .convergence import converged_layers, first_failure, fit_window, next_sweep
 from .parser import read_output
-from .qe_input import pw_input, slab_name
+from .qe_input import DEFAULTS, pw_input, slab_name
 from .slab import (RATTLE_SEED, build_slab, kpoint_grids, orient_config, oriented_bulk, rattle,
                    rattle_modes, repeat)
 from .structure import build_atoms, labels as species_labels
@@ -128,6 +136,11 @@ EXTRA_STEPS = output.EXTRA_LAYER_STEPS
 # Height of the cell when the thickness of an ideal slab is measured
 # (Replay.ideal_thickness): any vacuum > 0 does (build_slab needs one).
 PROBE_VACUUM = 10.0
+
+# Seconds after the SENDING line of a job array that nobody can find before it counts as
+# never submitted (Replay.recover): well over slurm.SBATCH_TIMEOUT, so that a slow sbatch
+# has long ended and squeue shows its job.
+LOST_AFTER = 300
 
 
 @dataclass(frozen=True)
@@ -170,6 +183,7 @@ class Failure:
     output: object                 # parser.PwOutput, or None: no output at all
     why: str
     area: float | None             # A^2, surface of the cell of a slab; None for the bulk
+    advice: str = ""               # what the user can do, for <prefix>_failed.txt only
 
 
 @dataclass(frozen=True)
@@ -287,6 +301,26 @@ def recentre(atoms, vacuum):
     return place(atoms, thickness(atoms) + vacuum)
 
 
+def job_name(config, phase):
+    """The name of the job arrays of a phase, as squeue shows it. Used by
+    Replay._submit and confirm."""
+    return f"XS_{config.prefix}_{phase}"
+
+
+def confirm(config, log, phase, sending, run):
+    """Look for the job of a SENDING line without its SUBMIT lines (log.Sending), and if
+    SLURM has it (slurm.find) write them. Returns True if they are written. Used by
+    Replay.recover and by cli.cmd_stop."""
+    job = sending.job or slurm.find(job_name(config, phase), config.run_folder / phase,
+                                    sending.time, sending.newest, run)
+    if job is None:
+        return False
+    for name, (task, note) in sending.tasks.items():
+        task = 0 if config.engine == "mlip" else task    # engine mlip: one task for all
+        log.write(config, phase, name, f"SUBMIT {job}_{task}{note}")
+    return True
+
+
 class Replay:
     """One walk of the sequence of a run (see the module docstring).
 
@@ -365,13 +399,15 @@ class Replay:
         prefix = self.config.prefix
         outputs, missing, failures, waiting = {}, [], {}, False
         restarts = set()                   # keys of the calculations to restart
+        for phase in dict.fromkeys(calc.phase for calc in calcs):
+            self.recover(phase, calcs)
 
-        def failed(calc, output, why):
+        def failed(calc, output, why, advice=""):
             """One calculation cannot give its result: noted, tolerated or not."""
             key = (calc.phase, calc.name)
             s1, s2 = calc.supercell
             area = None if calc.kind == "scf" else self.area * s1 * s2
-            failure = Failure(*key, output, why, area)
+            failure = Failure(*key, output, why, area, advice)
             if tolerate:
                 outputs[key] = None
                 self.failures[key], self.failed[key] = why, failure
@@ -398,8 +434,10 @@ class Replay:
                 outputs[key] = output
             elif output is not None and output.time_limit and not output.relax_converged:
                 done = self.log.restarts(prefix, calc.phase, calc.name, self.log.last_start(prefix))
-                if done >= self.config.max_restarts:
-                    why = f"stopped by max_seconds after {done} restarts (max_restarts)"
+                stalled = self.stalled(calc, output)
+                if stalled or done >= self.config.max_restarts:
+                    why, output = stalled or (
+                        f"stopped by max_seconds after {done} restarts (max_restarts)", output)
                     if not (last or "").startswith("FAILED"):
                         self.log.write(self.config, calc.phase, calc.name, f"FAILED {why}")
                     failed(calc, output, why)
@@ -416,14 +454,18 @@ class Replay:
             else:
                 why = "; ".join(output.problems) if output else \
                     f"no output (see {calc.phase}/slurm-{submit[1]}_{submit[2]}.out)"
-                if output is None or not output.finished:
+                advice, where = "", (self.folder / calc.phase, submit[1], submit[2])
+                empty = not self.mlip and (output is None or pwo.stat().st_size == 0)
+                if empty and (unstarted := slurm.start_failure(*where)):
+                    why, advice = unstarted
+                elif output is None or not output.finished:
                     # what SLURM said about the task (time limit, memory, crash)
-                    said = slurm.task_report(self.folder / calc.phase, submit[1], submit[2])
+                    said = slurm.task_report(*where)
                     if said:
                         why += f"; slurm: {said}"
                 if not (last or "").startswith("FAILED"):
                     self.log.write(self.config, calc.phase, calc.name, f"FAILED {why}")
-                failed(calc, output, why)
+                failed(calc, output, why, advice)
         self.outputs.update({key: o for key, o in outputs.items() if o is not None})
         if failures:
             if waiting:
@@ -438,6 +480,47 @@ class Replay:
         if waiting:
             raise Wait
         return [outputs[(c.phase, c.name)] for c in calcs]
+
+    def recover(self, phase, calcs):
+        """Before anything else in a phase: a job array given to sbatch without an answer
+        (log.Log.unconfirmed). Submitting it again at once would put two pw.x in the same
+        files if SLURM had taken it, so:
+          SLURM has it (confirm)       -> its SUBMIT lines are written; Wait, because the
+                                          queue of this beat may be older than the job;
+          squeue fails, or not found   -> Wait: a slow sbatch may still end;
+          not found after LOST_AFTER s -> never submitted: the same calculations again,
+                                          with the same restarts (their outputs are already
+                                          .part<k>.pwo: group could not tell).
+        calcs: those of the group; the ones of other phases, or of an input changed since,
+        are left to group. Used by group."""
+        sending = self.log.unconfirmed(self.config.prefix).get(phase)
+        if sending is None:
+            return
+        try:
+            found = confirm(self.config, self.log, phase, sending, self.run)
+        except slurm.SlurmError:
+            raise Wait from None
+        if found or (datetime.now() - sending.time).total_seconds() < LOST_AFTER:
+            raise Wait
+        again = {c.name: c for c in calcs if c.phase == phase and c.name in sending.tasks}
+        if again:
+            self._submit(list(again.values()),
+                         {(phase, name) for name in again if sending.tasks[name][1]})
+            raise Wait
+
+    def stalled(self, calc, output):
+        """(why, output for the statistics) if the jobs of this calculation since the last
+        "XSurf run" are getting nowhere (diagnosis.no_progress), else None. Only those jobs:
+        after a change of the mixing the count starts again. output: the last one, the
+        others are its last parts. Used by group."""
+        prefix = self.config.prefix
+        jobs = self.log.jobs(prefix, calc.phase, calc.name, self.log.last_start(prefix))
+        if jobs == 0:
+            return None
+        parts = self.part_paths(calc)[-(jobs - 1):] if jobs > 1 else []
+        electrons = {**DEFAULTS["electrons"], **self.config.qe.get("electrons", {})}
+        return diagnosis.no_progress([self.read(p, calc.kind) for p in parts] + [output],
+                                     int(electrons["electron_maxstep"]))
 
     def _read_only(self, calcs, tolerate=False):
         """group for a dry replay: the outputs if every calculation has a good
@@ -466,13 +549,20 @@ class Replay:
 
     def parts(self, calc):
         """How many stopped parts of a relax are kept (<name>.part<k>.pwo): the
-        restarts already made. Used by group and _submit."""
+        restarts already made. Used by part_paths and _submit."""
         folder = self.folder / calc.phase / calc.name
         return sum(1 for _ in folder.glob(f"{calc.name}.part*.pwo")) if folder.exists() else 0
 
+    def part_paths(self, calc):
+        """The stopped parts of a calculation, in the order they ran (part 10 after part 9).
+        Used by stalled and points."""
+        folder = self.folder / calc.phase / calc.name
+        return [folder / f"{calc.name}.part{k}.pwo" for k in range(1, self.parts(calc) + 1)]
+
     def _submit(self, missing, restarts=()):
         """Write the inputs of the missing calculations and submit them, one
-        job array per phase; SUBMIT <job>_<task> in the log for each.
+        job array per phase; SENDING <names> in the log before anything is touched
+        (recover), SUBMIT <job>_<task> for each when sbatch has answered.
         restarts: keys (phase, name) of calculations stopped by max_seconds: their
         output becomes <name>.part<k>.pwo and their input gets
         restart_mode = 'restart' (log: "SUBMIT <job>_<task> restart <k>"). The
@@ -484,38 +574,38 @@ class Replay:
         "SUBMIT <job>_0"."""
         phases = list(dict.fromkeys(c.phase for c in missing))
         for phase in phases:
-            names, notes = [], []
-            for calc in (c for c in missing if c.phase == phase):
+            calcs = [c for c in missing if c.phase == phase]
+            # restart k = the parts already kept + the output that becomes one now (already
+            # done if this is a job sent and lost: recover)
+            notes = {c.name: f" restart {self.parts(c) + self.output_path(c).exists()}"
+                     if (phase, c.name) in restarts else "" for c in calcs}
+            self.log.sending(self.config, phase, notes)
+            for calc in calcs:
                 folder = self.folder / phase / calc.name
                 folder.mkdir(parents=True, exist_ok=True)
                 if self.mlip:
                     (folder / f"{calc.name}{mlip.OUTPUT}").unlink(missing_ok=True)
                     mlip.write_input(folder / f"{calc.name}{mlip.INPUT}", self.config, calc.kind,
                                      calc.atoms, species_labels(calc.atoms))
-                    names.append(calc.name)
-                    notes.append("")
                     continue
                 pwo = folder / f"{calc.name}.pwo"
                 restart = (phase, calc.name) in restarts
                 if restart:
-                    part = self.parts(calc) + 1
-                    pwo.rename(folder / f"{calc.name}.part{part}.pwo")
-                    notes.append(f" restart {part}")
+                    if pwo.exists():
+                        pwo.rename(folder / f"{calc.name}.part{self.parts(calc) + 1}.pwo")
                 else:
                     pwo.unlink(missing_ok=True)                       # an old, failed output
                     for old in folder.glob(f"{calc.name}.part*.pwo"):
                         old.unlink()
-                    notes.append("")
                 outdir = self.outdir(phase, calc.name)
                 outdir.mkdir(parents=True, exist_ok=True)
                 (folder / f"{calc.name}.pwi").write_text(
                     pw_input(self.config, calc.atoms, calc.kpoints, calc.kind, calc.name,
                              outdir=outdir, nosym=calc.nosym, restart=restart))
-                names.append(calc.name)
             job = slurm.submit(self.folder / slurm.JOB_SCRIPT, self.folder / phase,
-                               f"XS_{self.config.prefix}_{phase}", names, run=self.run,
+                               job_name(self.config, phase), notes, run=self.run,
                                one_task=self.mlip)
-            for task, (name, note) in enumerate(zip(names, notes)):
+            for task, (name, note) in enumerate(notes.items()):
                 task = 0 if self.mlip else task          # engine mlip: one task for all
                 self.log.write(self.config, phase, name, f"SUBMIT {job}_{task}{note}")
 
@@ -595,10 +685,11 @@ class Replay:
             s1, s2 = calc.supercell
             area = self.area * s1 * s2
             layer_atoms = output.n_atoms / calc.layers
-            first = output.first_energy
-            part1 = self.folder / calc.phase / calc.name / f"{calc.name}.part1.pwo"
-            if part1.exists():                     # restarted: the start is in part 1
-                first = read_output(part1, "relax").first_energy
+            # restarted: the start is in the first part that finished an scf (part 1,
+            # unless the first scf took more than one job)
+            first = next((e for path in self.part_paths(calc)
+                          if (e := read_output(path, "relax").first_energy) is not None),
+                         output.first_energy)
             out.append(Point(
                 calc.layers, calc.height - thickness(relaxed), calc.supercell, calc.phase,
                 calc.name, output.n_atoms, output.energy, calc.atoms, relaxed,

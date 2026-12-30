@@ -133,14 +133,15 @@ def test_magnetization_note(make_config, cluster):
 
 def test_results_file_with_primitive_reference(make_config, cluster):
     """bulk_reference primitive: the results name the primitive bulk, its grid,
-    the note on the k-point errors and the drift of sigma per layer."""
+    the note on the k-point errors, the two energies of the bulk without a judgement."""
     config = make_config(surface={"miller": [1, 1, 1], "bulk_reference": "primitive"})
     status, _, _ = run_to_end(config, cluster, Model(offset=basic))
     assert status == "done"
     text = results_path(config).read_text()
     for expected in ("slab 1x1 8 8 1, primitive bulk 8 8 8",
-                     "primitive bulk: eps = -3.200000 eV/atom",
-                     "note: eps_bulk from the primitive cell with your grid",
-                     "0.000 meV/A^2 per layer   (large: slabs and primitive bulk"):
+                     "primitive bulk: E_bulk = -3.200000 eV/atom",
+                     "note: E_bulk from the primitive cell with your grid",
+                     "  E_bulk     = -3.200000 eV/atom\n  E_bulk_fit = -3.200000 eV/atom\n"):
         assert expected in text, expected
     assert "oriented bulk" not in text
+    assert "eps_" not in text and "eps =" not in text and "drift" not in text

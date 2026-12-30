@@ -17,8 +17,8 @@ import yaml
 from XSurf.config import load_config
 from XSurf.log import Log
 from XSurf.output import results_path
-from XSurf.slurm import write_job_script
-from XSurf.workflow import Replay
+from XSurf.slurm import SlurmError, write_job_script
+from XSurf.workflow import Replay, advance
 from conftest import run_to_end
 
 A0_EMT = 4.056                     # Angstrom, fcc Au of EMT: the bulk of the SAME model
@@ -157,3 +157,20 @@ def test_error_of_the_model_fails_the_run(make_mlip, cluster):
                        surface={"miller": [1, 1, 0]})
     status, why, _ = run_to_end(config, cluster, model=None)
     assert status == "failed" and "0_bulk" in why and "mlip error: NotImplementedError" in why
+
+
+@pytest.mark.parametrize("ended", [False, True])
+def test_job_taken_without_an_answer(make_mlip, cluster, ended):
+    """sbatch too slow (tests/test_recover.py): the one task found is every name's."""
+    config = make_mlip()
+    cluster.sbatch = ["ok", "slow"]
+    advance(config, Log(), {}, run=cluster)
+    cluster.finish(None)
+    with pytest.raises(SlurmError):
+        advance(config, Log(), {}, run=cluster)
+    if ended:
+        cluster.finish(None)
+    assert run_to_end(config, cluster, model=None)[0] == "done"
+    submits = [e for _, ph, _, e in Log().entries if ph == "1_layers_p1" and e.startswith("SUBMIT")]
+    assert submits == ["SUBMIT 1001_0"] * 6
+    assert [job for job, _ in cluster.submitted].count("XS_Au_1_layers_p1") == 1

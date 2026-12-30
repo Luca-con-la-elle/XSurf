@@ -19,7 +19,7 @@ Files: <prefix>_<phase>_<what>.pdf, the name says what is plotted (user,
                      output.ideal_slab), against N or the vacuum, with the bulk
                      distance(s) dashed (as SLAB_Au_111.ipynb)
   E_vs_Natoms        E_slab against the atoms of the converged slabs and the
-                     Fiorentini-Methfessel line (surface.fit), sigma and eps_bulk
+                     Fiorentini-Methfessel line (surface.fit), sigma and E_bulk_fit
                      in the legend
 
 Style: the user's notebooks (Au_Interface/SLAB_Au_111.ipynb, Au_111.ipynb;
@@ -243,7 +243,7 @@ def _fit(record, path):
         plt.plot(nn, fit.eps * nn + intercept, color=COLOR,
                  label=(f"Fiorentini–Methfessel fit E = 2Aσ + N ε\n"
                         f"σ = {fit.sigma * EV_PER_A2_IN_J_PER_M2:.4f}{error} J/m²\n"
-                        f"ε = {fit.eps:.6f} eV/atom{eps_error}"))
+                        f"E_bulk_fit = {fit.eps:.6f} eV/atom{eps_error}"))
     plt.xlabel("Number of atoms in the slab")
     plt.ylabel("Slab energy (eV)")
     return _save(path, legend=fit is not None)

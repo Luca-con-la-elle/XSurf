@@ -653,7 +653,6 @@ def sigma_lines(config, oriented, result):
     """Sections 3 and 4: the surface energy with its fit, and the last layer sweep. Used
     by result_lines."""
     tol, final, area = config.sigma_tol, result.final, result.area
-    layer_atoms = final.n_atoms / final.layers
     out = []
     add = out.append
     add("\n== Surface energy ==")
@@ -673,12 +672,11 @@ def sigma_lines(config, oriented, result):
     difference = final.sigma * 1000 - sigma_fit
     add(f"  sigma(N*, V*) - sigma_fit: {difference:+.3f} meV/A^2   tolerance {tol:g}   "
         f"{_check(difference, tol)}")
-    slope = (fit.eps - result.eps_bulk) * 1000
-    # sigma(N) = (E - N_at eps_bulk) / 2A drifts by N_at (eps_fit - eps_bulk) / 2A:
-    # per layer, layer_atoms of them (docs/surface_energy.md, section 2)
-    drift = layer_atoms * slope / (2 * area)
-    add(f"  slope - eps_bulk: {slope:+.3f} meV/atom -> sigma drifts by {drift:+.3f} "
-        f"meV/A^2 per layer   (large: slabs and {bulk_label(config)} are not consistent)")
+    # the energy per atom of the bulk: of the bulk reference (the one in sigma) and as the
+    # slabs contain it, the slope of the fit; the comparison is the user's (2026-12-30;
+    # docs/surface_energy.md, section 2)
+    add(f"  E_bulk     = {result.eps_bulk:.6f} eV/atom")
+    add(f"  E_bulk_fit = {fit.eps:.6f} eV/atom")
 
     # 4. the last layer sweep
     points = result.layer_points
@@ -782,11 +780,11 @@ def parameter_lines(config, result):
         add("  slab spacings: " + ", ".join(f"{s:.4f}" for s in
                                             spacings(final.relaxed.cell.array, result.grid)[:2])
             + " 1/A")
-    add(f"{bulk_label(config)}: eps = {result.eps_bulk:.6f} eV/atom, P = {result.bulk_pressure:.2f} kbar"
+    add(f"{bulk_label(config)}: E_bulk = {result.eps_bulk:.6f} eV/atom, P = {result.bulk_pressure:.2f} kbar"
         "   (~0 if a is the equilibrium of these settings)")
     if config.surface.bulk_reference == "primitive":
-        add("  note: eps_bulk from the primitive cell with your grid (bulk_reference primitive): "
-            "its k-point error does not cancel with the slabs'; the drift per layer is above")
+        add("  note: E_bulk from the primitive cell with your grid (bulk_reference primitive): "
+            "its k-point error does not cancel with the slabs'; E_bulk_fit is above")
     add(f"tolerance: {tol:g} meV/A^2 on sigma (layers: every slab from N* on within it of "
         f"sigma(N_max) and sigma_fit; vacuum: within it of sigma(N*, V0) and sigma_fit);  "
         f"max_extra = {config.max_extra} extra layer sweeps (each {EXTRA_LAYER_STEPS} steps "
@@ -902,7 +900,7 @@ def progress_lines(replay, sweeps=True):
     out = ["\n== Completed before the failure =="]
     add = out.append
     if replay.eps is not None:
-        add(f"{bulk_label(config)}: eps = {replay.eps:.6f} eV/atom, "
+        add(f"{bulk_label(config)}: E_bulk = {replay.eps:.6f} eV/atom, "
             f"P = {replay.bulk_pressure:.2f} kbar")
     for r in replay.records if sweeps else ():
         if r.kind == "layers_fit":
@@ -911,8 +909,7 @@ def progress_lines(replay, sweeps=True):
         if r.kind == "layers_sigma":
             found = "no converged number of layers" if chosen is None else f"N* = {chosen.layers}"
             fit = r.fit.sigma * 1000
-            add(f"\n{r.phase}: {found};  sigma_fit = {fit:.3f} meV/A^2, slope - eps_bulk = "
-                f"{(r.fit.eps - replay.eps) * 1000:+.3f} meV/atom")
+            add(f"\n{r.phase}: {found};  sigma_fit = {fit:.3f} meV/A^2")
         else:
             fit = dict(r.references)["σ_fit"] * 1000
             add(f"\n{r.phase}: V* = {chosen.vacuum:.2f} A")
@@ -956,6 +953,9 @@ def failed_text(config, replay, failure):
         found = diagnosis.lines(f.output, f.area, config.sigma_tol, force_tol)
         explained |= bool(found)
         out += found
+    # once each: the calculations of a group often fail on the same node
+    for advice in dict.fromkeys(f.advice for f in failure.failures if f.advice):
+        out += ["  " + line for line in advice.splitlines()]
     if explained:
         out += ["", "statistics on the last quarter of the values. std: standard deviation; "
                 "drift: mean of the second half of that window minus mean of the first half, "

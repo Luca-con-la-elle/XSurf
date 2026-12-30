@@ -57,6 +57,16 @@ oscillation of σ(N)?).
   `Replay.group` waits for the rest of the group before stopping. Tolerated failures (vacua after
   the loss, single rattles) stay in the results file. Spin / relativity of the UPF: always noted
   (`output.relativity_lines`), never enforced.
+- **A node where MPI does not start** (user, 2026-12-30): only reported, with the node and
+  `--exclude` as advice (`slurm.start_failure`, `Failure.advice`); no automatic retry.
+- **No double submission** (user, 2026-12-30; surf_Fe_001 was submitted twice when sbatch took more
+  than the 60 s timeout): `SENDING <names>` in the log before sbatch, `SUBMIT` after. A SENDING
+  without its SUBMIT (`log.Log.unconfirmed`) is resolved before anything else
+  (`Replay.recover`, `workflow.confirm`, `slurm.find`): job found by name in squeue or by its
+  slurm-*.out, with an id higher than the last one logged; else Wait, and after
+  `workflow.LOST_AFTER` = 300 s the same group again. Still no state file and no sacct. A refusal of
+  sbatch goes the same way (its error does not prove that the job was not taken), so it is tried
+  every 5 minutes.
 - **A separate repository**, XBulk's modules **copied** and adapted (XBulk stays untouched while it is
   tested on the cluster); its own daemon and log in `~/.xsurf/`; command `XSurf`.
 - **The slab is built with ASE + spglib**, no pymatgen (user, 2026-12-14, after the tests of
@@ -155,8 +165,8 @@ oscillation of σ(N)?).
 - **Bulk reference** (`surface.bulk_reference`, user 2026-12-16; `config.BULK_REFERENCES`,
   `workflow.Replay.__init__`): `oriented` (default) or `primitive`. The primitive one does not cancel
   the k-point error, σ(N) drifts by N_at Δε/2A (~0.07 meV/Å² per layer on Au(111) for 1 meV/atom);
-  the results file gives, for both, ε_fit − ε_bulk and the drift per layer it means
-  (`output.text`). Names `oriented` / `primitive`: the slabs do not depend on it,
+  the results file gives, for both, the two values `E_bulk` and `E_bulk_fit`, without a
+  judgement (user, 2026-12-30; `output.sigma_lines`). Names `oriented` / `primitive`: the slabs do not depend on it,
   so a change with the same prefix recomputes only step 0.
 - **Restarts** (user, 2026-12-15, from the user's `scripts/true_restart.sh`): short jobs (2 h,
   1 GPU, `-nk 1`) wait little in the queue; a relax (or the scf of the bulk reference, user
@@ -166,6 +176,10 @@ oscillation of σ(N)?).
   (`log.Log.restarts`), then FAILED, and a new "XSurf run" goes on from where the relax is. Restarts do not count in the
   `workflow.MAX_SUBMISSIONS` (11) submissions from scratch. With disk_io = 'low' pw.x leaves in outdir
   what the restart needs (the user's experience, 2026-12-15).
+  Restarts without progress stop the run (user, 2026-12-30; `diagnosis.no_progress`,
+  `Replay.stalled`): no scf finished in the jobs since the last RUN START, ≥ `electron_maxstep`
+  iterations in all, stagnating (`parser.stagnating`). Not a cap on the iterations: one that
+  improves goes on. On surf_Fe_110_soc: 2 jobs instead of 11.
 - **Relax**: every atom free, fixed cell. The relaxation energy (E_first − E_final)/(2A) comes for
   free from the relaxes that start from the ideal slab (the layer sweep): only a column of the
   layer table (user, 2026-12-15); no unrelaxed σ is reported.
@@ -243,8 +257,8 @@ phase, from pw.x's stamps (`parser.run_interval`) and the first SUBMIT (`log.tim
 - the final 1x1 slab (and the NxM one): `CELL_PARAMETERS angstrom` + `ATOMIC_POSITIONS`, ready for pw.x;
 - the relaxation analysis (docs/surface_energy.md, section 8): per plane Δz, d_ij, Δd_ij %, rumpling,
   lateral displacement, top/bottom asymmetry; Δd12 and Δd23 against N;
-- notes: UPF / dual (as XBulk), energy and pressure of the bulk reference; ε_fit − ε_bulk and
-  the drift of σ per layer it gives (both references);
+- notes: UPF / dual (as XBulk), energy and pressure of the bulk reference; `E_bulk` and
+  `E_bulk_fit` (both references);
 - the magnetization (absolute) of the bulk reference and of the final slab(s), with the notes of
   the rule below (`output.magnetization_lines`).
 

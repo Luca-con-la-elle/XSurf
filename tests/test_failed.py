@@ -69,7 +69,7 @@ def test_failed_slab(make_config, cluster):
                                 kind=fails("1_layers_p1", "unconverged", "N_5_"))
     assert status == "failed" and "1_layers_p1/N_5_c_" in why and "an scf did not converge" in why
     text = failed_path(config).read_text()
-    for part in ["std", "drift", "oriented bulk: eps = -3.200000 eV/atom, P = 0.30 kbar",
+    for part in ["std", "drift", "oriented bulk: E_bulk = -3.200000 eV/atom, P = 0.30 kbar",
                  "  N_3_c_", "  N_7_c_", "== Settings =="]:
         assert part in text, part
     assert not results_path(config).exists() and "N* =" not in text
@@ -113,6 +113,18 @@ def test_failed_bulk(make_config, cluster):
     assert "no good calculation" in text and "surface energy" not in text and "std" in text
 
 
+def test_nodes_where_mpi_does_not_start(make_config, cluster):
+    """The cause names the node, the advice is given once; nothing is submitted again."""
+    config = make_config()
+    status, why, _ = run_to_end(config, cluster, Model(offset=basic),
+                                kind=fails("1_layers_p1", "node"))
+    assert status == "failed" and "never started: MPI failed to start on node lrdn2354" in why
+    text = failed_path(config).read_text()
+    assert text.count("(PMIX ERROR: OUT-OF-RESOURCE)") == 5
+    assert text.count("#SBATCH --exclude=lrdn2354") == 1
+    assert len(cluster.submitted) == 2
+
+
 def test_sweep_without_n_star(make_config, cluster):
     """No calculation failed: the cause is the sweep, and its points are in the file."""
     config = make_config(convergence={**RUN_YAML["convergence"], "max_extra": 0})
@@ -120,7 +132,7 @@ def test_sweep_without_n_star(make_config, cluster):
     assert status == "failed"
     text = failed_path(config).read_text()
     assert "1_layers_p1: no converged number of layers;  sigma_fit = " in text
-    assert "statistics on" not in text and "slope - eps_bulk" in text
+    assert "statistics on" not in text and "E_bulk_fit" not in text
 
 
 def test_needed_vacuum_failed(make_config, cluster):

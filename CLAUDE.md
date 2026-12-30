@@ -116,6 +116,12 @@ its modules copied and adapted (do not import from XBulk, do not change XBulk fr
   tests/test_failed.py. Runs with the old names are not recognised. Awaiting the user's commit.
 - 2026-12-28: all committed and pushed (ce9c025); the XBulk limits are running on leonardo, the XSurf
   limits wait for them (PLACEHOLDERS to be filled by Claude from the XBulk outputs).
+- 2026-12-30 (user, from the analysis of prove_XSurf/limits): no double submission (`SENDING` in the
+  log, `Log.unconfirmed`, `slurm.find`, `Replay.recover`), a node where MPI does not start is
+  reported (`slurm.start_failure`), restarts without progress stop (`diagnosis.no_progress`,
+  `Replay.stalled`), `E_bulk` / `E_bulk_fit` printed instead of "slope - eps_bulk";
+  tests/test_recover.py. The relaxation energy when the first scf takes several jobs
+  (`Replay.part_paths`) fixed. Awaiting the user's commit.
 - **Next session: read TESI/prove_XSurf/NOTES_2026-12-28.md** (state, decisions, cluster runs to do, open points).
   Nothing of 2026-12-18 / 21 / 27 has run with a real pw.x (or MACE) yet; limit tests in TESI/prove_XSurf/limits.
 - Jobs: 1 GPU, 8 CPUs, `pw.x -nk 1`, 2 hours (the user's practice): restarts do the rest.

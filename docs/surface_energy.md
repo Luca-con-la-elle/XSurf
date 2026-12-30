@@ -59,8 +59,9 @@ grid and with the slab's in-plane grid, and σ(N) drifts by N_at Δε/(2A). With
 by XBulk within 1 meV/atom, Δε ≲ 1 meV/atom: 0.069 meV/Å² per layer on Au(111), ~0.02 on
 Au(211) (A ≈ 21 Å², one atom per layer), far below the default tolerance of 1 meV/Å² over the
 few points of the convergence rule. The drift is measured, not assumed: the slope of the fit is
-the ε that the slabs contain, so the results file gives ε_fit − ε_bulk and the drift per layer,
-layer_atoms (ε_fit − ε_bulk)/(2A) (`output.text`), for both references.
+the ε that the slabs contain, so the results file gives both values, `E_bulk` (ε_bulk) and
+`E_bulk_fit` (ε_fit), for both references (`output.sigma_lines`). Their difference means a drift of
+layer_atoms (ε_fit − ε_bulk)/(2A) per layer; the comparison is the user's (2026-12-30).
 
 ## 3. Boettger's formula (no extra calculation)
 
@@ -88,11 +89,10 @@ A least-squares fit on the points from N* (the converged one) to N_max gives bot
 (x̄, ȳ are the means). Like (3), it does not depend on ε_bulk; unlike (3), it averages over all the
 converged points. The covariance gives the errors of ε_fit and σ_fit.
 
-XSurf compares, with the tolerance, as it compares the fit of XBulk (a comparison, not a judgement):
-- σ_fit with σ(N*), the direct value: the difference is the residual drift plus the noise;
-- ε_fit with ε_bulk of the bulk reference (oriented or primitive, section 2), in meV/atom, and the
-  drift of σ per layer that it gives: a large difference means the slab and the
-  bulk are not consistent (k-points along z, ecut, smearing), and it predicts the drift of (2).
+XSurf compares σ_fit with σ(N*), the direct value, with the tolerance: the difference is the
+residual drift plus the noise. It only prints ε_fit (`E_bulk_fit`) and ε_bulk of the bulk reference
+(`E_bulk`; oriented or primitive, section 2): a large difference would come from settings that do
+not match between slab and bulk (k-points along z, ecut, smearing), and predicts the drift of (2).
 
 ## 5. Relaxed surface energy and relaxation energy
 
